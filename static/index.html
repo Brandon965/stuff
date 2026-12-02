@@ -1,0 +1,684 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VS Upscale</title>
+<style>
+:root{
+  --bg:#0f1115; --panel:#171a21; --panel2:#1d212a; --line:#2a2f3b; --text:#e6e8ee; --dim:#9aa3b5;
+  --accent:#5eb1ff; --accent-d:#2f6fa8; --ok:#4cc38a; --warn:#e8b64a; --bad:#ef6b6b;
+  --mono:ui-monospace,SFMono-Regular,Consolas,Menlo,monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,Segoe UI,Roboto,sans-serif}
+header{display:flex;align-items:center;gap:16px;padding:12px 20px;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--bg);z-index:5;flex-wrap:wrap}
+h1{font-size:16px;margin:0;font-weight:650;letter-spacing:.2px}
+.chips{display:flex;gap:6px;flex-wrap:wrap;flex:1}
+.chip{font-size:12px;padding:2px 9px;border-radius:99px;border:1px solid var(--line);color:var(--dim);background:var(--panel)}
+.chip.ok{color:var(--ok);border-color:#2b5a45}.chip.bad{color:var(--bad);border-color:#6a3434}
+main{display:grid;grid-template-columns:minmax(420px,1fr) minmax(420px,1fr);gap:16px;padding:16px 20px;max-width:1700px;margin:0 auto}
+@media(max-width:1000px){main{grid-template-columns:1fr}}
+.col{display:flex;flex-direction:column;gap:16px;min-width:0}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
+.card>h2{font-size:13px;text-transform:uppercase;letter-spacing:.8px;color:var(--dim);margin:0 0 10px;font-weight:600;display:flex;align-items:center;gap:8px}
+.card>h2 .sp{flex:1}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px 12px}
+.field{display:flex;flex-direction:column;gap:3px;min-width:0}
+.field>label{font-size:12px;color:var(--dim)}
+.field.check{flex-direction:row;align-items:center;gap:8px;padding-top:16px}
+.field.check>label{color:var(--text)}
+input[type=text],input[type=number],select,textarea{width:100%;background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:6px 8px;font:inherit;min-width:0}
+textarea{resize:vertical;font-family:var(--mono);font-size:12.5px}
+input:focus,select:focus,textarea:focus{outline:1px solid var(--accent);border-color:var(--accent)}
+button{background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:6px 12px;font:inherit;cursor:pointer}
+button:hover{border-color:var(--accent)}
+button.primary{background:var(--accent-d);border-color:var(--accent-d);color:#fff}
+button.primary:hover{background:#3a82c4}
+button.small{padding:2px 8px;font-size:12px}
+button.danger:hover{border-color:var(--bad);color:var(--bad)}
+button:disabled{opacity:.5;cursor:default}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.row>.grow{flex:1;min-width:120px}
+.dim{color:var(--dim)} .small{font-size:12px}
+.note{font-size:12px;color:var(--dim);margin:8px 0 0}
+.note.warn{color:var(--warn)} .note.bad{color:var(--bad)}
+.seg{display:flex;flex-wrap:wrap;gap:6px}
+.seg button{display:flex;align-items:center;gap:7px}
+.seg button.on{background:var(--accent-d);border-color:var(--accent);color:#fff}
+.dot{width:8px;height:8px;border-radius:50%;background:#555;display:inline-block}
+.dot.ok{background:var(--ok)}.dot.bad{background:var(--bad)}
+.fcard{border:1px solid var(--line);border-radius:8px;margin-bottom:8px;background:var(--panel2)}
+.fcard.off{opacity:.55}
+.fhead{display:flex;align-items:center;gap:8px;padding:6px 8px}
+.fhead .name{flex:1;font-weight:600;cursor:pointer;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fbody{padding:4px 10px 10px;border-top:1px solid var(--line)}
+.badge{font-size:11px;padding:1px 7px;border-radius:99px;background:#3a2f12;color:var(--warn)}
+.add{display:flex;gap:8px;margin-top:4px}
+.empty{color:var(--dim);font-size:12.5px;padding:2px 0 8px}
+pre#script{margin:0;max-height:380px;overflow:auto;background:#0b0d11;border:1px solid var(--line);border-radius:8px;padding:10px;font:12px/1.5 var(--mono);color:#cdd6e8;white-space:pre}
+.cmp{position:relative;margin-top:10px;border:1px solid var(--line);border-radius:8px;overflow:hidden;background:#000}
+.cmp img{display:block;width:100%;height:auto}
+.cmp .top{position:absolute;inset:0}
+.cmp .tag{position:absolute;top:6px;font-size:11px;background:#000a;padding:1px 6px;border-radius:4px}
+.job{border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin-bottom:8px;background:var(--panel2)}
+.job.sel{border-color:var(--accent)}
+.job .t{display:flex;gap:8px;align-items:center}
+.job .t .n{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.st{font-size:11px;padding:1px 8px;border-radius:99px;border:1px solid var(--line)}
+.st.running{color:var(--accent);border-color:var(--accent-d)}.st.done{color:var(--ok);border-color:#2b5a45}
+.st.failed{color:var(--bad);border-color:#6a3434}.st.cancelled{color:var(--warn)}
+.bar{height:6px;background:#0b0d11;border-radius:99px;overflow:hidden;margin:7px 0 4px}
+.bar>i{display:block;height:100%;background:var(--accent);width:0;transition:width .3s}
+.bar.done>i{background:var(--ok)}
+pre#log{margin:0;max-height:260px;overflow:auto;background:#0b0d11;border:1px solid var(--line);border-radius:8px;padding:8px;font:12px/1.45 var(--mono);color:#b9c3d6;white-space:pre-wrap;word-break:break-all}
+table{border-collapse:collapse;width:100%;font-size:12.5px}
+th,td{text-align:left;padding:4px 8px;border-bottom:1px solid var(--line)}
+th{color:var(--dim);font-weight:600}
+.modal{position:fixed;inset:0;background:#000a;display:none;align-items:center;justify-content:center;z-index:20;padding:20px}
+.modal.on{display:flex}
+.modal .box{background:var(--panel);border:1px solid var(--line);border-radius:12px;width:min(760px,100%);max-height:88vh;display:flex;flex-direction:column}
+.modal .box>header{position:static;border:0;padding:12px 16px}
+.modal .body{padding:0 16px 12px;overflow:auto;flex:1}
+.modal .foot{padding:10px 16px;border-top:1px solid var(--line);display:flex;gap:8px;justify-content:flex-end}
+.fsitem{display:flex;gap:8px;align-items:center;padding:4px 6px;border-radius:6px;cursor:pointer}
+.fsitem:hover{background:var(--panel2)}
+.fsitem .sz{margin-left:auto;color:var(--dim);font-size:12px}
+details summary{cursor:pointer;color:var(--dim);font-size:12.5px;margin:8px 0 4px}
+.banner{background:#3a1d1d;border:1px solid #6a3434;color:#ffb4b4;border-radius:8px;padding:8px 12px;margin:12px 20px 0;display:none}
+.banner.on{display:block}
+</style>
+</head>
+<body>
+<header>
+  <h1>VS Upscale</h1>
+  <div class="chips" id="chips"></div>
+  <button id="btnSettings">Settings</button>
+</header>
+<div class="banner" id="banner"></div>
+
+<main>
+<!-- ================= LEFT: configuration ================= -->
+<div class="col">
+
+  <section class="card">
+    <h2>Presets</h2>
+    <div class="row">
+      <select id="presetSel" class="grow"></select>
+      <button id="presetLoad">Load</button>
+      <button id="presetSave">Save as…</button>
+      <button id="presetDel" class="danger">Delete</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Input <span class="sp"></span><button class="small" id="btnBrowse">Browse…</button></h2>
+    <textarea id="inputs" rows="3" placeholder="One video path per line (each becomes its own job)" spellcheck="false"></textarea>
+    <div class="grid" style="margin-top:10px">
+      <div class="field"><label>Source filter</label><select id="srcPlugin"></select></div>
+      <div class="field"><label>Colour matrix</label><select id="srcMatrix"></select></div>
+      <div class="field"><label>VS threads (0 = auto)</label><input type="number" id="threads" min="0" max="64"></div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Pre filters <span class="sp"></span><span class="dim small">before upscaling (YUV)</span></h2>
+    <div id="chain-pre"></div>
+    <div class="add"><select id="add-pre" class="grow"></select><button id="addbtn-pre">Add</button></div>
+  </section>
+
+  <section class="card">
+    <h2>Upscale model</h2>
+    <div class="row">
+      <select id="modelSel" class="grow"></select>
+      <button id="modelRefresh" title="Rescan model folders">Rescan</button>
+      <button id="modelUpload">Upload .onnx</button>
+      <input type="file" id="modelFile" accept=".onnx" hidden>
+    </div>
+    <p class="note" id="modelNote"></p>
+
+    <div style="margin-top:12px" class="small dim">Backend</div>
+    <div class="seg" id="backendSeg" style="margin-top:4px"></div>
+    <p class="note" id="backendDesc"></p>
+    <div class="grid" id="backendParams" style="margin-top:8px"></div>
+
+    <div class="grid" style="margin-top:12px">
+      <div class="field"><label>Tile size (0 = full frame)</label><input type="number" id="tile" min="0" step="16"></div>
+      <div class="field"><label>Tile overlap</label><input type="number" id="overlap" min="0" step="2"></div>
+      <div class="field"><label>Model I/O format</label><select id="ioFmt"><option>RGBS</option><option>RGBH</option></select></div>
+    </div>
+    <p class="note" id="tileNote"></p>
+  </section>
+
+  <section class="card">
+    <h2>Post filters <span class="sp"></span><span class="dim small">after upscaling (10/8-bit YUV)</span></h2>
+    <div id="chain-post"></div>
+    <div class="add"><select id="add-post" class="grow"></select><button id="addbtn-post">Add</button></div>
+  </section>
+
+  <section class="card">
+    <h2>Output &amp; encoding</h2>
+    <div class="grid">
+      <div class="field"><label>Final size</label>
+        <select id="rsMode"><option value="none">Native model output</option><option value="height">Fit to height</option><option value="scale">Scale factor of source</option></select></div>
+      <div class="field" id="fHeight"><label>Height (px)</label><input type="number" id="rsHeight" min="2" step="2"></div>
+      <div class="field" id="fScale"><label>Factor</label><input type="number" id="rsScale" min="0.1" step="0.1"></div>
+      <div class="field"><label>Resize kernel</label><select id="rsKernel"></select></div>
+    </div>
+    <div class="grid" style="margin-top:10px">
+      <div class="field"><label>Container</label><select id="container"><option>mkv</option><option>mp4</option></select></div>
+      <div class="field"><label>Encoder</label><select id="codec"></select></div>
+      <div class="field"><label id="qLabel">CRF</label><input type="number" id="quality"></div>
+      <div class="field"><label>Preset</label><select id="preset"></select></div>
+      <div class="field"><label>Bit depth</label><select id="bits"></select></div>
+      <div class="field"><label>Audio</label><select id="audio"><option value="copy">Copy</option><option value="aac">AAC</option><option value="opus">Opus</option><option value="none">None</option></select></div>
+      <div class="field"><label>Audio kbps</label><input type="number" id="abr" min="32" step="16"></div>
+      <div class="field"><label>Subtitles / fonts</label><select id="subs"><option value="copy">Copy</option><option value="none">None</option></select></div>
+    </div>
+    <div class="field" style="margin-top:10px"><label>Extra ffmpeg args</label><input type="text" id="extra" placeholder="e.g. -x265-params aq-mode=3" spellcheck="false"></div>
+    <div class="field" style="margin-top:10px"><label>Output folder (empty = next to source)</label><input type="text" id="outDir" spellcheck="false"></div>
+  </section>
+
+  <section class="card">
+    <div class="row">
+      <button class="primary grow" id="btnStart">Add to queue</button>
+    </div>
+    <p class="note">Uses the first path above for Preview and Benchmark; every path becomes an encode job.</p>
+  </section>
+</div>
+
+<!-- ================= RIGHT: preview / queue ================= -->
+<div class="col">
+
+  <section class="card">
+    <h2>Preview frame</h2>
+    <div class="row">
+      <div class="field" style="width:120px"><label>Frame #</label><input type="number" id="pvFrame" min="0" value="500"></div>
+      <button id="btnPreview" style="margin-top:16px">Render preview</button>
+      <span class="dim small" id="pvStatus" style="margin-top:16px"></span>
+    </div>
+    <div id="pvBox"></div>
+  </section>
+
+  <section class="card">
+    <h2>Benchmark <span class="sp"></span><span class="dim small">swap backend, rerun, compare</span></h2>
+    <div class="row">
+      <div class="field" style="width:120px"><label>Frames</label><input type="number" id="bnFrames" min="10" value="120"></div>
+      <button id="btnBench" style="margin-top:16px">Run benchmark</button>
+    </div>
+    <div id="bnTable" style="margin-top:10px"></div>
+    <p class="note">"Init" is script start-up, which includes the one-off MIGraphX compile. Run a model twice on MIGX to see the cached start-up time.</p>
+  </section>
+
+  <section class="card">
+    <h2>Queue <span class="sp"></span><button class="small" id="btnClear">Clear finished</button></h2>
+    <div id="jobs"></div>
+    <div class="empty" id="jobsEmpty">Nothing queued.</div>
+  </section>
+
+  <section class="card">
+    <h2>Log <span class="dim small" id="logTitle"></span></h2>
+    <pre id="log"></pre>
+  </section>
+
+  <section class="card">
+    <h2>Generated script <span class="sp"></span><button class="small" id="btnCopy">Copy</button></h2>
+    <pre id="script"></pre>
+    <p class="note">Read-only. This exact script is what vspipe runs; copy it to use in VapourSynth Editor or vspipe by hand.</p>
+  </section>
+</div>
+</main>
+
+<!-- file browser -->
+<div class="modal" id="fsModal"><div class="box">
+  <header><h1>Pick files</h1><div class="chips"></div><button id="fsClose">Close</button></header>
+  <div class="body">
+    <div class="row" style="margin-bottom:8px"><input type="text" id="fsPath" class="grow" spellcheck="false"><button id="fsGo">Go</button></div>
+    <div id="fsList"></div>
+  </div>
+  <div class="foot"><span class="dim small" id="fsCount" style="margin-right:auto"></span><button class="primary" id="fsAdd">Add selected</button></div>
+</div></div>
+
+<!-- settings -->
+<div class="modal" id="setModal"><div class="box">
+  <header><h1>Settings</h1><div class="chips"></div><button id="setClose">Close</button></header>
+  <div class="body">
+    <div class="grid" style="grid-template-columns:1fr 1fr">
+      <div class="field"><label>vspipe (name or full path)</label><input type="text" id="sVspipe" spellcheck="false"></div>
+      <div class="field"><label>ffmpeg (name or full path)</label><input type="text" id="sFfmpeg" spellcheck="false"></div>
+    </div>
+    <div class="field" style="margin-top:10px"><label>Model folders (one per line, scanned recursively for .onnx)</label><textarea id="sModels" rows="3" spellcheck="false"></textarea></div>
+    <div class="field" style="margin-top:10px"><label>Extra PATH entries (one per line) &mdash; e.g. folders holding the HIP / MIGraphX DLLs and migraphx-driver</label><textarea id="sPath" rows="3" spellcheck="false"></textarea></div>
+    <div class="field" style="margin-top:10px"><label>Extra environment variables (KEY=VALUE per line) &mdash; e.g. ROCM_PATH, HSA_OVERRIDE_GFX_VERSION</label><textarea id="sEnv" rows="3" spellcheck="false"></textarea></div>
+    <div class="field" style="margin-top:10px"><label>Output name suffix</label><input type="text" id="sSuffix" spellcheck="false"></div>
+    <div id="sProbe" style="margin-top:12px"></div>
+  </div>
+  <div class="foot"><button id="sProbeBtn">Re-detect</button><button class="primary" id="sSave">Save &amp; re-detect</button></div>
+</div></div>
+
+<script>
+"use strict";
+const $ = (s, r = document) => r.querySelector(s);
+function el(tag, attrs = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") e.className = v;
+    else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else if (v !== false && v != null) e.setAttribute(k, v);
+  }
+  for (const k of kids.flat()) { if (k == null || k === false) continue; e.append(k.nodeType ? k : document.createTextNode(String(k))); }
+  return e;
+}
+async function api(path, opts = {}) {
+  const o = { headers: { "Content-Type": "application/json" }, ...opts };
+  if (o.body && typeof o.body !== "string" && !(o.body instanceof FormData)) o.body = JSON.stringify(o.body);
+  if (o.body instanceof FormData) delete o.headers;
+  const r = await fetch(path, o);
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+function fillSelect(sel, options, value) {
+  sel.replaceChildren(...options.map(o => typeof o === "object" ? el("option", { value: o.value }, o.label) : el("option", { value: o }, o)));
+  if (value !== undefined) sel.value = value;
+}
+
+let S = null;        // server state
+let cfg = null;      // current config
+let uid = 1;
+let jobs = [];
+let selJob = null;
+let pendingPreview = null;
+let saveT = null, scriptT = null;
+
+/* ------------------------------------------------------------------ persistence */
+function persist() {
+  clearTimeout(saveT);
+  saveT = setTimeout(() => {
+    try { localStorage.setItem("vsu.cfg", JSON.stringify({ cfg, inputs: $("#inputs").value, frame: $("#pvFrame").value })); } catch {}
+  }, 300);
+  clearTimeout(scriptT);
+  scriptT = setTimeout(refreshScript, 350);
+}
+function changed() { persist(); }
+
+async function refreshScript() {
+  try {
+    const first = $("#inputs").value.split("\n").map(s => s.trim()).filter(Boolean)[0];
+    const r = await api("/api/script", { method: "POST", body: { config: cfg, input: first } });
+    $("#script").textContent = r.script;
+  } catch (e) { $("#script").textContent = "# " + e.message; }
+}
+
+/* ------------------------------------------------------------------ helpers */
+function envHas(plugin) { return S.env && S.env.ok ? (S.env.plugins || []).includes(plugin) : null; }
+function filterWarn(spec) {
+  if (!S.env || !S.env.ok) return null;
+  if (spec.plugin && !envHas(spec.plugin)) return `plugin "${spec.plugin}" not found`;
+  if (spec.pymod && !(S.env.pymods || {})[spec.pymod]) return `python module "${spec.pymod}" not found`;
+  return null;
+}
+function backendAvail(b) {
+  if (!S.env || !S.env.ok) return null;
+  return envHas(b.plugin) && (S.env.backends || []).includes(b.cls);
+}
+const fmtT = s => { s = Math.max(0, Math.round(s)); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60); return (h ? h + "h " : "") + (h || m ? m + "m " : "") + (s % 60) + "s"; };
+
+/* ------------------------------------------------------------------ param inputs */
+function paramInput(p, val, onChange) {
+  if (p.type === "bool") { const i = el("input", { type: "checkbox" }); i.checked = !!val; i.onchange = () => onChange(i.checked); return i; }
+  if (p.type === "select") { const s = el("select"); fillSelect(s, p.options, val); s.onchange = () => onChange(s.value); return s; }
+  if (p.type === "code") { const t = el("textarea", { rows: 6, spellcheck: "false" }); t.value = val ?? ""; t.oninput = () => onChange(t.value); return t; }
+  if (p.type === "int" || p.type === "float") {
+    const i = el("input", { type: "number", step: p.step ?? (p.type === "int" ? 1 : 0.1) });
+    if (p.min != null) i.min = p.min; if (p.max != null) i.max = p.max;
+    i.value = val; i.oninput = () => { if (i.value !== "") onChange(p.type === "int" ? parseInt(i.value, 10) : parseFloat(i.value)); };
+    return i;
+  }
+  const i = el("input", { type: "text" }); i.value = val ?? ""; i.oninput = () => onChange(i.value); return i;
+}
+function paramField(p, val, onChange) {
+  const inp = paramInput(p, val, onChange);
+  if (p.type === "bool") return el("div", { class: "field check" }, inp, el("label", {}, p.label));
+  return el("div", { class: "field", style: p.type === "code" ? "grid-column:1/-1" : null }, el("label", {}, p.label), inp);
+}
+
+/* ------------------------------------------------------------------ filter chains */
+function defaultParams(spec) { const o = {}; spec.params.forEach(p => o[p.key] = p.default); return o; }
+function renderChain(stage) {
+  const box = $("#chain-" + stage); box.replaceChildren();
+  const list = cfg[stage];
+  if (!list.length) box.append(el("div", { class: "empty" }, "No filters."));
+  list.forEach((it, idx) => {
+    const spec = S.filters[it.id];
+    if (!spec) return;
+    it._uid ??= uid++;
+    const warn = filterWarn(spec);
+    const body = el("div", { class: "fbody", style: it._open ? "" : "display:none" },
+      spec.desc ? el("p", { class: "note", style: "margin:6px 0 8px" }, spec.desc) : null,
+      el("div", { class: "grid" }, spec.params.map(p => paramField(p, it.params[p.key] ?? p.default, v => { it.params[p.key] = v; changed(); }))));
+    const en = el("input", { type: "checkbox" }); en.checked = it.enabled !== false;
+    en.onchange = () => { it.enabled = en.checked; renderChain(stage); changed(); };
+    const move = d => () => { const j = idx + d; if (j < 0 || j >= list.length) return; [list[idx], list[j]] = [list[j], list[idx]]; renderChain(stage); changed(); };
+    box.append(el("div", { class: "fcard" + (it.enabled === false ? " off" : "") },
+      el("div", { class: "fhead" }, en,
+        el("span", { class: "name", onclick: () => { it._open = !it._open; renderChain(stage); } }, spec.name),
+        warn ? el("span", { class: "badge", title: warn }, "missing") : null,
+        el("button", { class: "small", onclick: move(-1), title: "Move up" }, "↑"),
+        el("button", { class: "small", onclick: move(1), title: "Move down" }, "↓"),
+        el("button", { class: "small danger", onclick: () => { list.splice(idx, 1); renderChain(stage); changed(); }, title: "Remove" }, "✕")),
+      body));
+  });
+}
+function setupAdders() {
+  for (const stage of ["pre", "post"]) {
+    const opts = Object.entries(S.filters).map(([id, f]) => ({ value: id, label: f.name + (f.custom ? " (custom)" : "") }));
+    fillSelect($("#add-" + stage), opts);
+    $("#addbtn-" + stage).onclick = () => {
+      const id = $("#add-" + stage).value, spec = S.filters[id];
+      cfg[stage].push({ id, enabled: true, params: defaultParams(spec), _open: true });
+      renderChain(stage); changed();
+    };
+  }
+}
+
+/* ------------------------------------------------------------------ model + backend */
+function renderModels() {
+  const opts = [{ value: "", label: S.models.length ? "— select a model —" : "— no .onnx models found (see Settings / Upload) —" },
+    ...S.models.map(m => ({ value: m.path, label: `${m.rel}  (${m.size_mb} MB${m.scale_hint ? ", ~" + m.scale_hint + "x" : ""})` }))];
+  fillSelect($("#modelSel"), opts, cfg.model.path);
+  if (cfg.model.path && !S.models.some(m => m.path === cfg.model.path)) {
+    // model path from a saved preset that isn't in the scanned folders: keep it selectable
+    $("#modelSel").append(el("option", { value: cfg.model.path }, cfg.model.path));
+    $("#modelSel").value = cfg.model.path;
+  }
+  updateModelNote();
+}
+function updateModelNote() {
+  const m = S.models.find(x => x.path === cfg.model.path);
+  $("#modelNote").textContent = m ? (m.scale_hint ? `Looks like a ${m.scale_hint}x model (guessed from the file name).` : "") :
+    "Put .onnx models (e.g. ESRGAN / Compact / SPAN / AnimeJaNai exports) in the models folder, or upload one.";
+}
+function renderBackends() {
+  const seg = $("#backendSeg"); seg.replaceChildren();
+  S.backends.forEach(b => {
+    const av = backendAvail(b);
+    seg.append(el("button", { class: cfg.model.backend === b.id ? "on" : "", title: `${b.vendor} — ${b.desc}`, onclick: () => { cfg.model.backend = b.id; renderBackends(); changed(); } },
+      el("span", { class: "dot " + (av === true ? "ok" : av === false ? "bad" : "") }), b.name));
+  });
+  const b = S.backends.find(x => x.id === cfg.model.backend) || S.backends[0];
+  const av = backendAvail(b);
+  $("#backendDesc").className = "note" + (av === false ? " warn" : "");
+  $("#backendDesc").textContent = b.desc + (av === false ? `  — not detected: needs the "${b.plugin}" plugin and a vsmlrt.py that has Backend.${b.cls}.` : "");
+  const box = $("#backendParams"); box.replaceChildren();
+  cfg.model.backend_params ??= {};
+  const bp = cfg.model.backend_params[b.id] ??= {};
+  b.params.forEach(p => box.append(paramField(p, bp[p.key] ?? p.default, v => { bp[p.key] = v; changed(); })));
+  updateTileNote();
+}
+function updateTileNote() {
+  const b = S.backends.find(x => x.id === cfg.model.backend);
+  const n = $("#tileNote");
+  if (b?.needs_tile && !(cfg.model.tile > 0)) { n.className = "note warn"; n.textContent = "MIGraphX compiles for one fixed input shape. Full-frame input means a big compile and lots of VRAM on 8 GB; use a tile (e.g. 256–512)."; }
+  else if (cfg.model.tile > 0 && cfg.model.overlap * 2 >= cfg.model.tile) { n.className = "note warn"; n.textContent = "Overlap is too large for this tile size."; }
+  else { n.className = "note"; n.textContent = cfg.model.tile > 0 ? "Smaller tiles use less VRAM but cost speed (more overlap work). Each new tile size triggers a fresh MIGraphX compile." : ""; }
+}
+
+/* ------------------------------------------------------------------ simple bound controls */
+function bind(id, get, set, evt = "input") {
+  const e = $(id); e.value = get();
+  e.addEventListener(evt, () => { set(e); updateTileNote(); changed(); });
+}
+const num = e => e.value === "" ? 0 : Number(e.value);
+function bindAll() {
+  fillSelect($("#srcPlugin"), S.sources.map(s => ({ value: s.id, label: s.name })));
+  fillSelect($("#srcMatrix"), S.matrices.map(s => ({ value: s.id, label: s.name })));
+  fillSelect($("#rsKernel"), ["Spline36", "Lanczos", "Bicubic", "Spline16", "Spline64", "Bilinear", "Point"]);
+  fillSelect($("#codec"), S.codecs.map(c => ({ value: c.id, label: c.name })));
+  bind("#srcPlugin", () => cfg.source.plugin, e => cfg.source.plugin = e.value, "change");
+  bind("#srcMatrix", () => cfg.source.matrix, e => cfg.source.matrix = e.value, "change");
+  bind("#threads", () => cfg.threads, e => cfg.threads = num(e));
+  bind("#tile", () => cfg.model.tile, e => cfg.model.tile = num(e));
+  bind("#overlap", () => cfg.model.overlap, e => cfg.model.overlap = num(e));
+  bind("#ioFmt", () => cfg.model.io_format, e => cfg.model.io_format = e.value, "change");
+  bind("#rsMode", () => cfg.output.resize_mode, e => { cfg.output.resize_mode = e.value; syncOutput(); }, "change");
+  bind("#rsHeight", () => cfg.output.height, e => cfg.output.height = num(e));
+  bind("#rsScale", () => cfg.output.scale, e => cfg.output.scale = num(e));
+  bind("#rsKernel", () => cfg.output.kernel, e => cfg.output.kernel = e.value, "change");
+  bind("#container", () => cfg.encode.container, e => cfg.encode.container = e.value, "change");
+  bind("#codec", () => cfg.encode.codec, e => { cfg.encode.codec = e.value; const c = S.codecs.find(x => x.id === e.value); cfg.encode.quality = c.q_default; cfg.encode.preset = c.preset_default; syncCodec(); }, "change");
+  bind("#quality", () => cfg.encode.quality, e => cfg.encode.quality = num(e));
+  bind("#preset", () => cfg.encode.preset, e => cfg.encode.preset = e.value, "change");
+  bind("#bits", () => cfg.output.bits, e => cfg.output.bits = Number(e.value), "change");
+  bind("#audio", () => cfg.encode.audio, e => cfg.encode.audio = e.value, "change");
+  bind("#abr", () => cfg.encode.audio_bitrate, e => cfg.encode.audio_bitrate = num(e));
+  bind("#subs", () => cfg.encode.subs, e => cfg.encode.subs = e.value, "change");
+  bind("#extra", () => cfg.encode.extra, e => cfg.encode.extra = e.value);
+  $("#outDir").value = S.settings.output_dir || "";
+  $("#outDir").onchange = async () => { await api("/api/settings", { method: "POST", body: { output_dir: $("#outDir").value } }); S.settings.output_dir = $("#outDir").value; };
+  $("#inputs").addEventListener("input", changed);
+  $("#pvFrame").addEventListener("input", changed);
+  syncOutput(); syncCodec();
+}
+function syncOutput() {
+  $("#fHeight").style.display = cfg.output.resize_mode === "height" ? "" : "none";
+  $("#fScale").style.display = cfg.output.resize_mode === "scale" ? "" : "none";
+}
+function syncCodec() {
+  const c = S.codecs.find(x => x.id === cfg.encode.codec) || S.codecs[0];
+  $("#qLabel").textContent = c.q_label;
+  $("#quality").min = c.q_min; $("#quality").max = c.q_max; $("#quality").value = cfg.encode.quality;
+  fillSelect($("#preset"), c.presets, c.presets.includes(cfg.encode.preset) ? cfg.encode.preset : c.preset_default);
+  cfg.encode.preset = $("#preset").value;
+  fillSelect($("#bits"), c.bits.map(b => ({ value: String(b), label: b + "-bit" })), String(c.bits.includes(cfg.output.bits) ? cfg.output.bits : c.bits[c.bits.length - 1]));
+  cfg.output.bits = Number($("#bits").value);
+}
+function loadConfigIntoUI() {
+  bindAllValues();
+  renderChain("pre"); renderChain("post"); renderModels(); renderBackends(); syncOutput(); syncCodec();
+}
+function bindAllValues() {
+  const set = (id, v) => { $(id).value = v; };
+  set("#srcPlugin", cfg.source.plugin); set("#srcMatrix", cfg.source.matrix); set("#threads", cfg.threads);
+  set("#tile", cfg.model.tile); set("#overlap", cfg.model.overlap); set("#ioFmt", cfg.model.io_format);
+  set("#rsMode", cfg.output.resize_mode); set("#rsHeight", cfg.output.height); set("#rsScale", cfg.output.scale); set("#rsKernel", cfg.output.kernel);
+  set("#container", cfg.encode.container); set("#codec", cfg.encode.codec); set("#quality", cfg.encode.quality);
+  set("#audio", cfg.encode.audio); set("#abr", cfg.encode.audio_bitrate); set("#subs", cfg.encode.subs); set("#extra", cfg.encode.extra);
+}
+
+/* ------------------------------------------------------------------ presets */
+function renderPresets() {
+  const names = Object.keys(S.presets).sort();
+  fillSelect($("#presetSel"), names.length ? names : ["(none saved)"]);
+}
+function cleanCfg() { return JSON.parse(JSON.stringify(cfg, (k, v) => k.startsWith("_") ? undefined : v)); }
+function mergeDeep(base, over) {
+  const out = JSON.parse(JSON.stringify(base));
+  for (const [k, v] of Object.entries(over || {})) out[k] = (v && typeof v === "object" && !Array.isArray(v) && typeof out[k] === "object") ? mergeDeep(out[k], v) : v;
+  return out;
+}
+
+/* ------------------------------------------------------------------ jobs */
+function inputsList() { return $("#inputs").value.split("\n").map(s => s.trim().replace(/^"|"$/g, "")).filter(Boolean); }
+async function submit(kind, extra = {}) {
+  const inputs = inputsList();
+  try { return (await api("/api/jobs", { method: "POST", body: { kind, config: cleanCfg(), inputs, ...extra } })).ids; }
+  catch (e) { alert(e.message); return null; }
+}
+async function poll() {
+  try { jobs = await api("/api/jobs"); } catch { jobs = []; }
+  renderJobs(); renderBench(); checkPreview();
+  if (selJob) { try { const j = await api("/api/jobs/" + selJob + "?tail=400"); const L = $("#log"); const stick = L.scrollTop + L.clientHeight >= L.scrollHeight - 30; L.textContent = j.log.join("\n"); if (stick) L.scrollTop = L.scrollHeight; $("#logTitle").textContent = "— " + j.name + " (" + j.kind + ")"; } catch {} }
+  setTimeout(poll, jobs.some(j => j.status === "running" || j.status === "queued") ? 1000 : 2500);
+}
+function renderJobs() {
+  const box = $("#jobs"); box.replaceChildren();
+  const list = jobs.filter(j => j.kind === "encode").slice().reverse();
+  $("#jobsEmpty").style.display = list.length ? "none" : "";
+  list.forEach(j => {
+    const p = j.progress, pct = p.total ? Math.min(100, p.frame / p.total * 100) : 0;
+    const meta = [];
+    if (j.status === "running" || j.status === "queued") { if (p.total) meta.push(`${p.frame}/${p.total} frames`); if (p.fps) meta.push(p.fps.toFixed(2) + " fps"); if (j.eta) meta.push("ETA " + fmtT(j.eta)); if (j.status === "running" && !p.total) meta.push("starting (model compile / indexing)…"); }
+    if (j.status === "done") meta.push(`${j.result.out_size || ""} in ${fmtT(j.result.seconds || 0)}`);
+    if (j.status === "failed") meta.push(j.error || "failed");
+    box.append(el("div", { class: "job" + (selJob === j.id ? " sel" : "") },
+      el("div", { class: "t" },
+        el("span", { class: "n", title: j.input }, j.name),
+        el("span", { class: "dim small" }, `${j.model || "?"} · ${j.backend}`),
+        el("span", { class: "st " + j.status }, j.status),
+        el("button", { class: "small", onclick: () => { selJob = j.id; poll_now(); } }, "Log"),
+        (j.status === "running" || j.status === "queued") ? el("button", { class: "small danger", onclick: () => api("/api/jobs/" + j.id + "/cancel", { method: "POST" }).then(poll_now) }, "Cancel") : null),
+      el("div", { class: "bar" + (j.status === "done" ? " done" : "") }, el("i", { style: `width:${j.status === "done" ? 100 : pct}%` })),
+      el("div", { class: "dim small" }, meta.join("  ·  ") || " "),
+      j.output && j.status === "done" ? el("div", { class: "dim small", style: "word-break:break-all" }, j.output) : null));
+  });
+}
+let pollTimer = null;
+function poll_now() { clearTimeout(pollTimer); api("/api/jobs").then(j => { jobs = j; renderJobs(); }); }
+
+function renderBench() {
+  const rows = jobs.filter(j => j.kind === "bench" && (j.status === "done" || j.status === "running" || j.status === "queued" || j.status === "failed")).reverse();
+  const t = $("#bnTable"); t.replaceChildren();
+  if (!rows.length) return;
+  t.append(el("table", {}, el("thead", {}, el("tr", {}, ["Model", "Backend", "Output", "Init", "Speed"].map(h => el("th", {}, h)))),
+    el("tbody", {}, rows.map(j => el("tr", {},
+      el("td", {}, j.model || "?"), el("td", {}, j.backend),
+      el("td", {}, j.result.out_size || "–"),
+      el("td", {}, j.result.init_seconds != null ? fmtT(j.result.init_seconds) : "–"),
+      el("td", {}, j.status === "done" ? (j.result.fps ? j.result.fps.toFixed(2) + " fps" : "–") : j.status === "failed" ? "failed" : (j.progress.fps ? j.progress.fps.toFixed(1) + " fps…" : j.status)))))));
+}
+
+/* ------------------------------------------------------------------ preview */
+async function startPreview() {
+  const ids = await submit("preview", { frame: Number($("#pvFrame").value || 0) });
+  if (!ids) return;
+  pendingPreview = ids[0]; selJob = ids[0];
+  $("#pvStatus").textContent = "Rendering… (first MIGraphX run compiles the model)";
+  $("#btnPreview").disabled = true;
+  poll_now();
+}
+function checkPreview() {
+  if (!pendingPreview) return;
+  const j = jobs.find(x => x.id === pendingPreview);
+  if (!j) { pendingPreview = null; $("#btnPreview").disabled = false; return; }
+  if (j.status === "done") { showCompare(j); pendingPreview = null; $("#btnPreview").disabled = false; $("#pvStatus").textContent = `Done in ${fmtT(j.result.init_seconds || 0)}`; }
+  else if (j.status === "failed" || j.status === "cancelled") { pendingPreview = null; $("#btnPreview").disabled = false; $("#pvStatus").textContent = j.status === "failed" ? "Failed — see log below." : "Cancelled."; }
+  else $("#pvStatus").textContent = j.status === "queued" ? "Waiting for current job…" : "Rendering… (first MIGraphX run compiles the model)";
+}
+function showCompare(j) {
+  const t = Date.now();
+  const top = el("img", { src: j.result.src_img + "?t=" + t, alt: "source" });
+  const wrap = el("div", { class: "top", style: "clip-path:inset(0 50% 0 0)" }, top);
+  const base = el("img", { src: j.result.out_img + "?t=" + t, alt: "upscaled" });
+  const rng = el("input", { type: "range", min: 0, max: 100, value: 50, style: "width:100%;margin-top:8px" });
+  rng.oninput = () => wrap.style.clipPath = `inset(0 ${100 - rng.value}% 0 0)`;
+  const box = $("#pvBox"); box.replaceChildren(
+    el("div", { class: "cmp" }, base, wrap, el("span", { class: "tag", style: "left:6px" }, `source ${j.result.src_size}`), el("span", { class: "tag", style: "right:6px" }, `upscaled ${j.result.out_size}`)),
+    rng, el("div", { class: "dim small" }, "Drag the slider to compare. Source is stretched to the upscaled size for display."));
+}
+
+/* ------------------------------------------------------------------ file browser */
+const fsSel = new Set();
+async function fsLoad(path) {
+  try {
+    const r = await api("/api/fs?path=" + encodeURIComponent(path || ""));
+    $("#fsPath").value = r.path || "";
+    const list = $("#fsList"); list.replaceChildren();
+    if (r.parent !== null && r.parent !== undefined) list.append(el("div", { class: "fsitem", onclick: () => fsLoad(r.parent) }, "↩ ..", ""));
+    r.entries.forEach(e => {
+      if (e.dir) list.append(el("div", { class: "fsitem", onclick: () => fsLoad(e.path) }, "📁 " + e.name));
+      else {
+        const cb = el("input", { type: "checkbox" }); cb.checked = fsSel.has(e.path);
+        cb.onchange = () => { cb.checked ? fsSel.add(e.path) : fsSel.delete(e.path); $("#fsCount").textContent = fsSel.size + " selected"; };
+        list.append(el("label", { class: "fsitem" }, cb, e.name, el("span", { class: "sz" }, e.size_mb + " MB")));
+      }
+    });
+    if (!r.entries.length) list.append(el("div", { class: "empty" }, "No video files here."));
+  } catch (e) { $("#fsList").textContent = e.message; }
+}
+$("#btnBrowse").onclick = () => { fsSel.clear(); $("#fsCount").textContent = ""; $("#fsModal").classList.add("on"); const first = inputsList()[0]; fsLoad(first ? first.replace(/[\\/][^\\/]*$/, "") : ""); };
+$("#fsClose").onclick = () => $("#fsModal").classList.remove("on");
+$("#fsGo").onclick = () => fsLoad($("#fsPath").value);
+$("#fsPath").onkeydown = e => { if (e.key === "Enter") fsLoad($("#fsPath").value); };
+$("#fsAdd").onclick = () => { const cur = inputsList(); [...fsSel].forEach(p => { if (!cur.includes(p)) cur.push(p); }); $("#inputs").value = cur.join("\n"); $("#fsModal").classList.remove("on"); changed(); };
+
+/* ------------------------------------------------------------------ settings + env */
+function renderChips() {
+  const c = $("#chips"); c.replaceChildren();
+  const e = S.env || {};
+  const chip = (txt, ok) => c.append(el("span", { class: "chip" + (ok === true ? " ok" : ok === false ? " bad" : "") }, txt));
+  chip("vspipe " + (e.vspipe ? "✓" : "missing"), !!e.vspipe);
+  chip("ffmpeg " + (e.ffmpeg ? "✓" : "missing"), !!e.ffmpeg);
+  if (e.ok) {
+    chip((e.vs_version || "VapourSynth").replace("VapourSynth Video Processing Library", "VapourSynth"), true);
+    chip("vsmlrt " + ((e.pymods || {}).vsmlrt ? "✓" : "missing"), !!(e.pymods || {}).vsmlrt);
+    ["migx", "ort", "ncnn", "bs"].forEach(p => chip(p, envHas(p)));
+  }
+  const b = $("#banner");
+  const errs = e.errors || [];
+  b.classList.toggle("on", errs.length > 0);
+  b.textContent = errs.join("  ");
+}
+function renderProbe() {
+  const e = S.env || {}, box = $("#sProbe"); box.replaceChildren();
+  const rows = [["vspipe", e.vspipe || "not found"], ["ffmpeg", e.ffmpeg || "not found"], ["vsmlrt.py", e.vsmlrt_path || (e.vsmlrt_error || "not importable")],
+    ["vsmlrt backends", (e.backends || []).join(", ") || "none"], ["migraphx-driver on PATH", e.migraphx_driver || "not on PATH (vs-mlrt may locate its own copy)"],
+    ["Plugins", (e.plugins || []).join(", ") || "–"]];
+  box.append(el("table", {}, el("tbody", {}, rows.map(r => el("tr", {}, el("th", { style: "white-space:nowrap" }, r[0]), el("td", { style: "word-break:break-all" }, r[1]))))));
+  (e.errors || []).forEach(x => box.append(el("p", { class: "note bad" }, x)));
+}
+$("#btnSettings").onclick = () => {
+  const s = S.settings;
+  $("#sVspipe").value = s.vspipe; $("#sFfmpeg").value = s.ffmpeg; $("#sModels").value = s.models_dirs.join("\n");
+  $("#sPath").value = s.extra_path; $("#sEnv").value = s.extra_env; $("#sSuffix").value = s.output_suffix;
+  renderProbe(); $("#setModal").classList.add("on");
+};
+$("#setClose").onclick = () => $("#setModal").classList.remove("on");
+async function applyEnv(r) { S.settings = r.settings ?? S.settings; S.env = r.env ?? r; if (r.models) S.models = r.models; renderChips(); renderProbe(); renderModels(); renderBackends(); renderChain("pre"); renderChain("post"); }
+$("#sSave").onclick = async () => {
+  const body = { vspipe: $("#sVspipe").value.trim(), ffmpeg: $("#sFfmpeg").value.trim(), models_dirs: $("#sModels").value, extra_path: $("#sPath").value, extra_env: $("#sEnv").value, output_suffix: $("#sSuffix").value };
+  $("#sProbe").textContent = "Detecting…"; await applyEnv(await api("/api/settings", { method: "POST", body }));
+};
+$("#sProbeBtn").onclick = async () => { $("#sProbe").textContent = "Detecting…"; await applyEnv({ env: await api("/api/probe", { method: "POST" }) }); };
+
+/* ------------------------------------------------------------------ wiring */
+$("#modelSel").onchange = () => { cfg.model.path = $("#modelSel").value; updateModelNote(); changed(); };
+$("#modelRefresh").onclick = async () => { S.models = await api("/api/models"); renderModels(); };
+$("#modelUpload").onclick = () => $("#modelFile").click();
+$("#modelFile").onchange = async () => {
+  const f = $("#modelFile").files[0]; if (!f) return;
+  const fd = new FormData(); fd.append("file", f);
+  try { const r = await api("/api/models/upload", { method: "POST", body: fd }); S.models = r.models; cfg.model.path = r.saved; renderModels(); changed(); } catch (e) { alert(e.message); }
+  $("#modelFile").value = "";
+};
+$("#btnStart").onclick = async () => { const ids = await submit("encode"); if (ids) { selJob = ids[0]; poll_now(); } };
+$("#btnPreview").onclick = startPreview;
+$("#btnBench").onclick = async () => { const ids = await submit("bench", { frames: Number($("#bnFrames").value || 120) }); if (ids) { selJob = ids[0]; poll_now(); } };
+$("#btnClear").onclick = async () => { await api("/api/jobs/clear", { method: "POST" }); poll_now(); };
+$("#btnCopy").onclick = () => navigator.clipboard.writeText($("#script").textContent);
+$("#presetSave").onclick = async () => {
+  const name = prompt("Preset name"); if (!name) return;
+  S.presets = await api("/api/presets/" + encodeURIComponent(name), { method: "POST", body: cleanCfg() }); renderPresets(); $("#presetSel").value = name;
+};
+$("#presetLoad").onclick = () => {
+  const p = S.presets[$("#presetSel").value]; if (!p) return;
+  cfg = mergeDeep(S.default_config, p); cfg.pre = p.pre || []; cfg.post = p.post || [];
+  loadConfigIntoUI(); changed();
+};
+$("#presetDel").onclick = async () => { const n = $("#presetSel").value; if (!S.presets[n] || !confirm("Delete preset " + n + "?")) return; S.presets = await api("/api/presets/" + encodeURIComponent(n), { method: "DELETE" }); renderPresets(); };
+
+(async function init() {
+  S = await api("/api/state");
+  let saved = null; try { saved = JSON.parse(localStorage.getItem("vsu.cfg") || "null"); } catch {}
+  cfg = mergeDeep(S.default_config, saved?.cfg || {});
+  cfg.pre = saved?.cfg?.pre || []; cfg.post = saved?.cfg?.post || [];
+  if (saved?.inputs) $("#inputs").value = saved.inputs;
+  if (saved?.frame) $("#pvFrame").value = saved.frame;
+  // Prefer the first backend that is actually detected if none was ever chosen
+  if (!saved) { const first = S.backends.find(b => backendAvail(b)); if (first) cfg.model.backend = first.id; }
+  setupAdders(); bindAll(); renderChips(); renderPresets(); loadConfigIntoUI();
+  refreshScript(); poll();
+})();
+</script>
+</body>
+</html>
