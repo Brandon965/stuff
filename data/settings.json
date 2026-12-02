@@ -1,0 +1,11 @@
+{
+  "vspipe": "vspipe",
+  "ffmpeg": "ffmpeg",
+  "models_dirs": [
+    "C:\\Users\\Administrator\\Documents\\git\\TestKit\\vs-upscale-webui\\models"
+  ],
+  "output_dir": "",
+  "output_suffix": " [upscaled]",
+  "extra_path": "",
+  "extra_env": ""
+}
