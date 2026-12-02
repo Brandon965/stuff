@@ -152,7 +152,6 @@ FILTERS: dict[str, dict] = {
     },
 }
 
-
 def _load_custom_filters() -> None:
     f = BASE / "custom_filters.json"
     if not f.exists():
@@ -166,7 +165,6 @@ def _load_custom_filters() -> None:
             FILTERS[fid] = spec
     except Exception as e:  # never kill the server over a bad user file
         print(f"[vsgen] could not load custom_filters.json: {e}")
-
 
 _load_custom_filters()
 
@@ -264,6 +262,8 @@ CODECS = [
      "presets": ["speed", "balanced", "quality"], "preset_default": "quality", "bits": [8, 10]},
     {"id": "h264_amf", "name": "H.264 AMF (AMD GPU)", "q_label": "QP", "q_default": 20, "q_min": 0, "q_max": 51,
      "presets": ["speed", "balanced", "quality"], "preset_default": "quality", "bits": [8]},
+    {"id": "ffv1", "name": "FFV1 (Lossless, CPU)", "q_label": "Level", "q_default": 0, "q_min": 0, "q_max": 3,
+     "presets": ["0", "1", "3"], "preset_default": "0", "bits": [8, 10, 12, 14, 16], "container": "mkv"},
 ]
 CODEC_BY_ID = {c["id"]: c for c in CODECS}
 
@@ -302,7 +302,6 @@ DEFAULT_CONFIG = {
     "threads": 0,
 }
 
-
 # --------------------------------------------------------------------------------------
 # Script generation
 # --------------------------------------------------------------------------------------
@@ -318,7 +317,6 @@ def _literal(ptype: str, value):
     if ptype == "float":
         return repr(float(value))
     return repr(value)
-
 
 def render_filter(item: dict) -> str | None:
     """item = {"id": "dfttest", "enabled": True, "params": {...}} -> python code or None."""
@@ -338,7 +336,6 @@ def render_filter(item: dict) -> str | None:
     body = Template(spec["code"]).safe_substitute(values)
     return f"# --- {spec['name']}\n{body}"
 
-
 def _merge_cfg(cfg: dict) -> dict:
     """Overlay user config onto defaults (shallow per section)."""
     out = json.loads(json.dumps(DEFAULT_CONFIG))
@@ -349,14 +346,13 @@ def _merge_cfg(cfg: dict) -> dict:
             out[k] = v
     return out
 
-
 HEADER = '''\
 import sys, json, vapoursynth as vs
 core = vs.core
 
 def _log(*a):
     # NEVER print() to stdout here: vspipe sends the video stream on stdout.
-    sys.stderr.write(" ".join(str(x) for x in a) + "\\n"); sys.stderr.flush()
+    sys.stderr.write(" ".join(str(x) for x in a) + "\n"); sys.stderr.flush()
 '''
 
 SOURCE_LOADER = '''\
@@ -403,7 +399,6 @@ def _backend(name, **kw):
             kw.pop(k)
     return cls(**kw)
 '''
-
 
 def build_script(cfg: dict, input_path: str, mode: str = "encode", frame: int = 0) -> str:
     """
@@ -509,7 +504,6 @@ if _rep:
 clip.set_output()''')
     return "\n".join(L) + "\n"
 
-
 # --------------------------------------------------------------------------------------
 # ffmpeg
 # --------------------------------------------------------------------------------------
@@ -520,7 +514,6 @@ FF_MATRIX = {
     "2020ncl": ("bt2020nc", "bt2020", "bt2020-10"),
 }
 SWS_MATRIX = {"709": "bt709", "470bg": "bt601", "170m": "bt601", "2020ncl": "bt2020"}
-
 
 def build_ffmpeg(cfg: dict, ffmpeg: str, source_file: str, out_file: str, matrix: str) -> list[str]:
     cfg = _merge_cfg(cfg)
@@ -562,6 +555,27 @@ def build_ffmpeg(cfg: dict, ffmpeg: str, source_file: str, out_file: str, matrix
         cmd += ["-c:v", cid, "-quality", preset, "-rc", "cqp", "-qp_i", str(q), "-qp_p", str(q), "-qp_b", str(q)]
     elif cid == "av1_amf":
         cmd += ["-c:v", "av1_amf", "-quality", preset, "-rc", "cqp", "-qp_i", str(q), "-qp_p", str(q)]
+    elif cid == "ffv1":
+        # FFV1 lossless encoding
+        cmd += ["-c:v", "ffv1", "-level", str(q)]
+        # Set pixel format based on bit depth
+        if bits <= 8:
+            pix = "yuv420p"
+        elif bits <= 10:
+            pix = "yuv420p10le"
+        elif bits <= 12:
+            pix = "yuv420p12le"
+        elif bits <= 14:
+            pix = "yuv420p14le"
+        else:
+            pix = "yuv420p16le"
+        cmd += ["-pix_fmt", pix]
+        cs, cp, ct = FF_MATRIX.get(matrix, FF_MATRIX["709"])
+        cmd += ["-colorspace", cs, "-color_primaries", cp, "-color_trc", ct, "-color_range", "tv"]
+        # Skip the normal pixel format setting since we already did it above
+        cmd.append(out_file)
+        return cmd
+
     is_amf = cid.endswith("_amf")
     pix = ("p010le" if is_amf else "yuv420p10le") if bits == 10 else "yuv420p"
     cmd += ["-pix_fmt", pix]
@@ -586,12 +600,10 @@ def build_ffmpeg(cfg: dict, ffmpeg: str, source_file: str, out_file: str, matrix
     cmd.append(out_file)
     return cmd
 
-
 def build_preview_ffmpeg(ffmpeg: str, out_png: str, matrix: str) -> list[str]:
     m = SWS_MATRIX.get(matrix, "bt709")
     return [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-f", "yuv4mpegpipe", "-i", "-",
             "-frames:v", "1", "-vf", f"scale=in_color_matrix={m}:in_range=tv,format=rgb24", out_png]
-
 
 # --------------------------------------------------------------------------------------
 # Environment probe script (run through vspipe -i)

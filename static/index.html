@@ -87,6 +87,85 @@ th{color:var(--dim);font-weight:600}
 details summary{cursor:pointer;color:var(--dim);font-size:12.5px;margin:8px 0 4px}
 .banner{background:#3a1d1d;border:1px solid #6a3434;color:#ffb4b4;border-radius:8px;padding:8px 12px;margin:12px 20px 0;display:none}
 .banner.on{display:block}
+
+/* Dependency Management Styles */
+.dep-status, .dep-installers {
+    margin: 20px 0;
+    padding: 15px;
+    background: var(--panel2);
+    border-radius: 5px;
+}
+
+.dep-item {
+    margin: 15px 0;
+    padding: 15px;
+    background: var(--panel);
+    border-left: 4px solid var(--line);
+    border-radius: 3px;
+}
+
+.dep-item h4 {
+    margin-top: 0;
+    color: var(--text);
+}
+
+.dep-item small {
+    display: block;
+    margin-top: 10px;
+    color: var(--dim);
+}
+
+.dep-log {
+    margin-top: 20px;
+    padding: 15px;
+    background: #0b0d11;
+    color: var(--text);
+    border-radius: 5px;
+    max-height: 400px;
+    overflow-y: auto;
+    border: 1px solid var(--line);
+}
+
+.dep-log pre {
+    margin: 0;
+    white-space: pre-wrap;
+    font-family: var(--mono);
+    font-size: 12px;
+}
+
+.status-ok {
+    color: var(--ok);
+    font-weight: bold;
+}
+
+.status-missing {
+    color: var(--bad);
+    font-weight: bold;
+}
+
+.status-warning {
+    color: var(--warn);
+    font-weight: bold;
+}
+
+.btn-primary {
+    background-color: var(--accent-d);
+    color: white;
+    border: none;
+    padding: 8px 16px;
+    border-radius: 4px;
+    cursor: pointer;
+}
+
+.btn-primary:hover:not(:disabled) {
+    background-color: #3a82c4;
+}
+
+.btn-primary:disabled {
+    background-color: #555;
+    cursor: not-allowed;
+    opacity: 0.5;
+}
 </style>
 </head>
 <body>
@@ -225,6 +304,62 @@ details summary{cursor:pointer;color:var(--dim);font-size:12.5px;margin:8px 0 4p
     <h2>Generated script <span class="sp"></span><button class="small" id="btnCopy">Copy</button></h2>
     <pre id="script"></pre>
     <p class="note">Read-only. This exact script is what vspipe runs; copy it to use in VapourSynth Editor or vspipe by hand.</p>
+  </section>
+
+  <!-- Dependencies Tab -->
+  <section class="card">
+    <h2>🔧 Dependencies</h2>
+
+    <div class="dep-status">
+      <h3>Current Status</h3>
+      <div id="dep-status-content">
+        <p>Loading...</p>
+      </div>
+      <button onclick="refreshDependencies()" class="btn" style="margin-top:10px">Refresh Status</button>
+    </div>
+
+    <div class="dep-installers">
+      <h3>Install Dependencies</h3>
+
+      <div class="dep-item">
+        <h4>FFmpeg (Video Encoder)</h4>
+        <p id="ffmpeg-status">Checking...</p>
+        <button onclick="installFFmpeg()" class="btn-primary" id="btn-install-ffmpeg" disabled>
+          Install FFmpeg
+        </button>
+        <small>Required for video encoding. Windows only for auto-install.</small>
+      </div>
+
+      <div class="dep-item">
+        <h4>VapourSynth (Video Processing)</h4>
+        <p id="vapoursynth-status">Checking...</p>
+        <button onclick="installVapourSynth()" class="btn-primary" id="btn-install-vs" disabled>
+          Install VapourSynth
+        </button>
+        <small>Core video processing framework with plugins.</small>
+      </div>
+
+      <div class="dep-item">
+        <h4>vs-mlrt (AI Inference)</h4>
+        <p id="vsmlrt-status">Checking...</p>
+        <button onclick="installVsmlrt()" class="btn-primary" id="btn-install-vsmlrt" disabled>
+          Install vs-mlrt
+        </button>
+        <small>ONNX runtime for AI upscaling models.</small>
+      </div>
+
+      <div class="dep-item">
+        <h4>AMD MIGraphX</h4>
+        <p id="migraphx-status">Checking...</p>
+        <button onclick="showMigraphxInfo()" class="btn">Show Installation Guide</button>
+        <small>AMD GPU backend for vs-mlrt. Linux recommended.</small>
+      </div>
+    </div>
+
+    <div id="install-log" class="dep-log" style="display:none;">
+      <h3>Installation Log</h3>
+      <pre id="install-log-content"></pre>
+    </div>
   </section>
 </div>
 </main>
@@ -596,7 +731,7 @@ async function fsLoad(path) {
     if (!r.entries.length) list.append(el("div", { class: "empty" }, "No video files here."));
   } catch (e) { $("#fsList").textContent = e.message; }
 }
-$("#btnBrowse").onclick = () => { fsSel.clear(); $("#fsCount").textContent = ""; $("#fsModal").classList.add("on"); const first = inputsList()[0]; fsLoad(first ? first.replace(/[\\/][^\\/]*$/, "") : ""); };
+$("#btnBrowse").onclick = () => { fsSel.clear(); $("#fsCount").textContent = ""; $("#fsModal").classList.add("on"); const first = inputsList()[0]; fsLoad(first ? first.replace(/[/][^/]*$/, "") : ""); };
 $("#fsClose").onclick = () => $("#fsModal").classList.remove("on");
 $("#fsGo").onclick = () => fsLoad($("#fsPath").value);
 $("#fsPath").onkeydown = e => { if (e.key === "Enter") fsLoad($("#fsPath").value); };
@@ -641,6 +776,257 @@ $("#sSave").onclick = async () => {
 };
 $("#sProbeBtn").onclick = async () => { $("#sProbe").textContent = "Detecting…"; await applyEnv({ env: await api("/api/probe", { method: "POST" }) }); };
 
+/* ------------------------------------------------------------------ Dependency Management Functions */
+let depStatus = null;
+
+async function refreshDependencies() {
+    try {
+        const response = await fetch('/api/dependencies');
+        depStatus = await response.json();
+        updateDependencyUI();
+    } catch (error) {
+        console.error('Failed to fetch dependency status:', error);
+        document.getElementById('dep-status-content').innerHTML =
+            '<p class="status-missing">Failed to load dependency status</p>';
+    }
+}
+
+function updateDependencyUI() {
+    if (!depStatus) return;
+
+    // Update overall status
+    let statusHTML = '<table style="width:100%; border-collapse: collapse;">';
+    statusHTML += '<tr><th>Component</th><th>Status</th><th>Details</th></tr>';
+
+    // Python
+    const pythonOk = depStatus.python.ok;
+    statusHTML += `<tr>
+        <td>Python</td>
+        <td class="${pythonOk ? 'status-ok' : 'status-missing'}">${pythonOk ? '✓ OK' : '✗ Missing'}</td>
+        <td>${depStatus.python.version || 'Not detected'}</td>
+    </tr>`;
+
+    // VapourSynth
+    const vsOk = depStatus.vapoursynth.ok;
+    const vsAutoFixed = depStatus.vapoursynth.auto_fixed;
+    let vsDetails = depStatus.vapoursynth.version || 'N/A';
+    if (vsAutoFixed) {
+        vsDetails += ' <span style="color: var(--ok);">(auto-fixed)</span>';
+    }
+    if (depStatus.vapoursynth.error) {
+        vsDetails = `<span style="color: var(--bad);">${depStatus.vapoursynth.error}</span>`;
+    }
+
+    statusHTML += `<tr>
+        <td>VapourSynth</td>
+        <td class="${vsOk ? 'status-ok' : 'status-missing'}">${vsOk ? '✓ Installed' : '✗ Not installed'}</td>
+        <td>${vsDetails}</td>
+    </tr>`;
+
+    // vspipe
+    const vspipeOk = depStatus.vspipe.ok;
+    statusHTML += `<tr>
+        <td>vspipe</td>
+        <td class="${vspipeOk ? 'status-ok' : 'status-missing'}">${vspipeOk ? '✓ Found' : '✗ Not found'}</td>
+        <td>${depStatus.vspipe.path || 'N/A'}</td>
+    </tr>`;
+
+    // FFmpeg
+    const ffmpegOk = depStatus.ffmpeg.ok;
+    statusHTML += `<tr>
+        <td>FFmpeg</td>
+        <td class="${ffmpegOk ? 'status-ok' : 'status-missing'}">${ffmpegOk ? '✓ Installed' : '✗ Not installed'}</td>
+        <td>${depStatus.ffmpeg.version || 'N/A'}</td>
+    </tr>`;
+
+    // vs-mlrt
+    const vsmlrtOk = depStatus.vsmlrt.ok;
+    const backends = depStatus.vsmlrt.backends.length > 0
+        ? depStatus.vsmlrt.backends.join(', ')
+        : 'None';
+    statusHTML += `<tr>
+        <td>vs-mlrt</td>
+        <td class="${vsmlrtOk ? 'status-ok' : 'status-missing'}">${vsmlrtOk ? '✓ Installed' : '✗ Not installed'}</td>
+        <td>Backends: ${backends}</td>
+    </tr>`;
+
+    statusHTML += '</table>';
+    document.getElementById('dep-status-content').innerHTML = statusHTML;
+
+    // Update individual status displays
+    const ffmpegStatus = document.getElementById('ffmpeg-status');
+    if (ffmpegOk) {
+        ffmpegStatus.innerHTML = `<span class="status-ok">✓ Installed: ${depStatus.ffmpeg.version}</span>`;
+    } else {
+        ffmpegStatus.innerHTML = '<span class="status-missing">✗ Not installed</span>';
+    }
+
+    const vsStatus = document.getElementById('vapoursynth-status');
+    if (vsOk) {
+        let vsText = `<span class="status-ok">✓ Installed: ${depStatus.vapoursynth.version}</span>`;
+        if (vsAutoFixed) {
+            vsText += ' <small style="color: var(--ok);">(auto-fixed ✓)</small>';
+        }
+        vsStatus.innerHTML = vsText;
+    } else if (depStatus.vapoursynth.error) {
+        vsStatus.innerHTML = `<span class="status-missing">✗ Error: ${depStatus.vapoursynth.error}</span>`;
+    } else {
+        vsStatus.innerHTML = '<span class="status-missing">✗ Not installed</span>';
+    }
+
+    const vsmlrtStatus = document.getElementById('vsmlrt-status');
+    if (vsmlrtOk) {
+        vsmlrtStatus.innerHTML = `<span class="status-ok">✓ Installed (Backends: ${backends})</span>`;
+    } else {
+        vsmlrtStatus.innerHTML = '<span class="status-missing">✗ Not installed</span>';
+    }
+
+    // Enable/disable install buttons based on platform and current status
+    const isWindows = navigator.platform.toLowerCase().includes('win');
+
+    document.getElementById('btn-install-ffmpeg').disabled = ffmpegOk || !isWindows;
+    document.getElementById('btn-install-vs').disabled = vsOk;
+    document.getElementById('btn-install-vsmlrt').disabled = vsmlrtOk;
+}
+
+async function installFFmpeg() {
+    if (!confirm('This will download and install FFmpeg (~100MB). Continue?')) return;
+
+    showInstallLog('Installing FFmpeg...');
+
+    try {
+        const response = await fetch('/api/install/ffmpeg', { method: 'POST' });
+        const result = await response.json();
+
+        if (result.success) {
+            appendToLog(`✓ ${result.message}`);
+            appendToLog(`Path: ${result.path}`);
+            appendToLog('\nPlease restart the application for changes to take effect.');
+        } else {
+            appendToLog(`✗ Error: ${result.error}`);
+        }
+
+        // Refresh status after installation
+        setTimeout(refreshDependencies, 2000);
+
+    } catch (error) {
+        appendToLog(`✗ Failed: ${error.message}`);
+    }
+}
+
+async function installVapourSynth() {
+    if (!confirm('This will install VapourSynth and plugins via pip. Continue?')) return;
+
+    showInstallLog('Installing VapourSynth...');
+
+    try {
+        const response = await fetch('/api/install/vapoursynth', { method: 'POST' });
+        const result = await response.json();
+
+        if (result.success) {
+            appendToLog(`✓ ${result.message}`);
+            if (result.results) {
+                result.results.forEach(r => {
+                    const status = r.success ? '✓' : '✗';
+                    appendToLog(`${status} ${r.package}: ${r.success ? 'Success' : r.error}`);
+                });
+            }
+            appendToLog('\nPlease restart the application for changes to take effect.');
+        } else {
+            appendToLog(`✗ Error: ${result.error}`);
+        }
+
+        setTimeout(refreshDependencies, 2000);
+
+    } catch (error) {
+        appendToLog(`✗ Failed: ${error.message}`);
+    }
+}
+
+async function installVsmlrt() {
+    if (!confirm('This will install vs-mlrt and ONNX runtime via pip. Continue?')) return;
+
+    showInstallLog('Installing vs-mlrt...');
+
+    try {
+        const response = await fetch('/api/install/vsmlrt', { method: 'POST' });
+        const result = await response.json();
+
+        if (result.success) {
+            appendToLog(`✓ ${result.message}`);
+            if (result.results) {
+                result.results.forEach(r => {
+                    const status = r.success ? '✓' : '✗';
+                    appendToLog(`${status} ${r.package}: ${r.success ? 'Success' : r.error}`);
+                });
+            }
+            if (result.note) {
+                appendToLog(`\nNote: ${result.note}`);
+            }
+            appendToLog('\nPlease restart the application for changes to take effect.');
+        } else {
+            appendToLog(`✗ Error: ${result.error}`);
+        }
+
+        setTimeout(refreshDependencies, 2000);
+
+    } catch (error) {
+        appendToLog(`✗ Failed: ${error.message}`);
+    }
+}
+
+async function showMigraphxInfo() {
+    showInstallLog('Loading MIGraphX information...');
+
+    try {
+        const response = await fetch('/api/install/migraphx-info');
+        const info = await response.json();
+
+        appendToLog('=== AMD MIGraphX Installation Guide ===\n');
+
+        if (info.windows_support === false) {
+            appendToLog('⚠ Windows Support: Limited');
+            appendToLog(`Recommendation: ${info.recommendation}\n`);
+
+            if (info.alternatives) {
+                appendToLog('Recommended Alternatives:');
+                info.alternatives.forEach(alt => {
+                    appendToLog(`  • ${alt}`);
+                });
+                appendToLog('');
+            }
+        }
+
+        if (info.linux_instructions) {
+            appendToLog('=== Linux Installation ===');
+            appendToLog(`1. Install ROCm: ${info.linux_instructions.rocm}`);
+            appendToLog(`2. Install MIGraphX: ${info.linux_instructions.migraphx}`);
+            appendToLog('\n3. Set these environment variables in Settings:');
+
+            for (const [key, value] of Object.entries(info.linux_instructions.env_vars)) {
+                appendToLog(`   ${key}=${value}`);
+            }
+        }
+
+    } catch (error) {
+        appendToLog(`✗ Failed to load info: ${error.message}`);
+    }
+}
+
+function showInstallLog(title) {
+    const logDiv = document.getElementById('install-log');
+    const logContent = document.getElementById('install-log-content');
+    logDiv.style.display = 'block';
+    logContent.textContent = title + '\n' + '='.repeat(50) + '\n';
+}
+
+function appendToLog(text) {
+    const logContent = document.getElementById('install-log-content');
+    logContent.textContent += text + '\n';
+    // Auto-scroll to bottom
+    logContent.parentElement.scrollTop = logContent.parentElement.scrollHeight;
+}
+
 /* ------------------------------------------------------------------ wiring */
 $("#modelSel").onchange = () => { cfg.model.path = $("#modelSel").value; updateModelNote(); changed(); };
 $("#modelRefresh").onclick = async () => { S.models = await api("/api/models"); renderModels(); };
@@ -678,6 +1064,9 @@ $("#presetDel").onclick = async () => { const n = $("#presetSel").value; if (!S.
   if (!saved) { const first = S.backends.find(b => backendAvail(b)); if (first) cfg.model.backend = first.id; }
   setupAdders(); bindAll(); renderChips(); renderPresets(); loadConfigIntoUI();
   refreshScript(); poll();
+
+  // Initialize dependency status
+  refreshDependencies();
 })();
 </script>
 </body>
