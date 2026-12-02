@@ -10,6 +10,7 @@ FILTERS entries below; they are merged in at start-up.
 from __future__ import annotations
 
 import json
+import os
 import shlex
 from pathlib import Path
 from string import Template
@@ -152,6 +153,143 @@ FILTERS: dict[str, dict] = {
     },
 }
 
+
+FILTERS["bm3d"] = {
+    "name": "Denoise (BM3D, CPU)",
+    "desc": "BM3D (vapoursynth-bm3d, plugin API 4). CPU only, so slow on large frames; best as a PRE filter (denoise, then "
+            "upscale). On YUV only the luma plane is denoised (chroma is kept). Needs the bm3d plugin and "
+            "libfftw3f-3.dll (Settings > Set up components installs both). Temporal radius > 0 uses V-BM3D and is much slower.",
+    "plugin": "bm3d",
+    "params": [
+        {"key": "sigma", "label": "Sigma (strength)", "type": "float", "default": 3.0, "min": 0, "step": 0.5},
+        {"key": "profile", "label": "Profile", "type": "select", "default": "fast",
+         "options": ["fast", "lc", "np", "high", "vn"]},
+        {"key": "radius", "label": "Temporal radius (0 = spatial only, max 16)", "type": "int", "default": 0, "min": 0, "max": 16},
+        {"key": "final", "label": "Second (final) pass: better quality, ~2x slower", "type": "bool", "default": True},
+        {"key": "block_step", "label": "Block step override (0 = profile default; lower = slower, fewer artifacts)",
+         "type": "int", "default": 0, "min": 0, "max": 8},
+        {"key": "bm_range", "label": "Block-match range override (0 = profile default)", "type": "int", "default": 0, "min": 0, "max": 64},
+    ],
+    "code": (
+        "# BM3D: YUV -> denoise luma only (chroma kept); RGB goes through OPP; gray as is. Runs on 32-bit float.\n"
+        "_bm_f = clip.format\n"
+        "_bm_rgb = _bm_f.color_family == vs.RGB\n"
+        "_bm_src = core.std.ShufflePlanes(clip, 0, vs.GRAY) if _bm_f.color_family == vs.YUV else clip\n"
+        "if _bm_rgb:\n"
+        "    _bm_in = core.bm3d.RGB2OPP(core.resize.Point(_bm_src, format=vs.RGBS), sample=1)\n"
+        "    _bm_kw = dict(profile=$profile, sigma=[$sigma] * 3, matrix=100)\n"
+        "else:\n"
+        "    _bm_in = core.resize.Point(_bm_src, format=vs.GRAYS)\n"
+        "    _bm_kw = dict(profile=$profile, sigma=[$sigma])\n"
+        "if $block_step:\n"
+        "    _bm_kw['block_step'] = $block_step\n"
+        "if $bm_range:\n"
+        "    _bm_kw['bm_range'] = $bm_range\n"
+        "if $radius > 0:\n"
+        "    _bm_o = core.bm3d.VAggregate(core.bm3d.VBasic(_bm_in, radius=$radius, **_bm_kw), radius=$radius, sample=1)\n"
+        "    if $final:\n"
+        "        _bm_o = core.bm3d.VAggregate(core.bm3d.VFinal(_bm_in, ref=_bm_o, radius=$radius, **_bm_kw), radius=$radius, sample=1)\n"
+        "else:\n"
+        "    _bm_o = core.bm3d.Basic(_bm_in, **_bm_kw)\n"
+        "    if $final:\n"
+        "        _bm_o = core.bm3d.Final(_bm_in, ref=_bm_o, **_bm_kw)\n"
+        "if _bm_rgb:\n"
+        "    _bm_o = core.bm3d.OPP2RGB(_bm_o, sample=1)\n"
+        "    clip = core.resize.Point(_bm_o, format=_bm_f.id, dither_type='error_diffusion')\n"
+        "else:\n"
+        "    _bm_o = core.resize.Point(_bm_o, format=_bm_src.format.id, dither_type='error_diffusion')\n"
+        "    clip = core.std.ShufflePlanes([_bm_o, clip, clip], [0, 1, 2], vs.YUV) if _bm_f.color_family == vs.YUV else _bm_o"
+    ),
+}
+
+FILTERS["bm3dvk2"] = {
+    "name": "Denoise (BM3D, GPU / Vulkan)",
+    "desc": "BM3D on the GPU through Vulkan (vapoursynth-bm3dvk2): works on AMD, NVIDIA and Intel, much faster than the "
+            "CPU version. Best as a PRE filter (denoise, then upscale). On YUV only the luma plane is denoised (chroma "
+            "is kept). Needs a Vulkan 1.4 driver with subgroup support. Temporal radius > 0 is V-BM3D (slower, more VRAM). "
+            "Settings > Set up components installs it.",
+    "plugin": "bm3dvk2",
+    "params": [
+        {"key": "sigma", "label": "Sigma (strength)", "type": "float", "default": 3.0, "min": 0, "step": 0.5},
+        {"key": "profile", "label": "Profile", "type": "select", "default": "fast",
+         "options": ["fast", "lc", "np", "high", "vn"]},
+        {"key": "radius", "label": "Temporal radius (0 = spatial only)", "type": "int", "default": 0, "min": 0, "max": 16},
+        {"key": "final", "label": "Second (final) pass: better quality, ~2x slower", "type": "bool", "default": True},
+        {"key": "block_step", "label": "Block step override (0 = profile default; lower = slower, fewer artifacts)",
+         "type": "int", "default": 0, "min": 0, "max": 8},
+        {"key": "bm_range", "label": "Block-match range override (0 = profile default)", "type": "int", "default": 0, "min": 0, "max": 64},
+    ],
+    "code": (
+        "# BM3D (Vulkan): YUV -> denoise luma only (chroma kept); RGB and gray as is. Runs on 32-bit float.\n"
+        "_bm_f = clip.format\n"
+        "_bm_rgb = _bm_f.color_family == vs.RGB\n"
+        "_bm_src = core.std.ShufflePlanes(clip, 0, vs.GRAY) if _bm_f.color_family == vs.YUV else clip\n"
+        "_bm_in = core.resize.Point(_bm_src, format=vs.RGBS if _bm_rgb else vs.GRAYS)\n"
+        "_bm_kw = dict(profile=$profile, sigma=[$sigma] * 3 if _bm_rgb else [$sigma], radius=$radius)\n"
+        "if $block_step:\n"
+        "    _bm_kw['block_step'] = $block_step\n"
+        "if $bm_range:\n"
+        "    _bm_kw['bm_range'] = $bm_range\n"
+        "_bm_o = core.bm3dvk2.BM3D(_bm_in, **_bm_kw)\n"
+        "if $final:\n"
+        "    _bm_o = core.bm3dvk2.BM3D(_bm_in, ref=_bm_o, **_bm_kw)\n"
+        "if _bm_rgb:\n"
+        "    clip = core.resize.Point(_bm_o, format=_bm_f.id, dither_type='error_diffusion')\n"
+        "else:\n"
+        "    _bm_o = core.resize.Point(_bm_o, format=_bm_src.format.id, dither_type='error_diffusion')\n"
+        "    clip = core.std.ShufflePlanes([_bm_o, clip, clip], [0, 1, 2], vs.YUV) if _bm_f.color_family == vs.YUV else _bm_o"
+    ),
+}
+
+FILTERS["temporalfix_model"] = {
+    "name": "Temporal fix (AI model)",
+    "desc": "vs_temporalfix: removes the frame-to-frame flicker/'fizzle' that image upscalers leave on video. Use as a "
+            "POST filter (after the upscale). Needs vs_temporalfix (installed by Settings > Set up components). DirectML works on AMD (Windows); "
+            "CUDA/TensorRT need NVIDIA. Runs on RGBH: converted there and back automatically.",
+    "pymod": "vs_temporalfix",
+    "params": [
+        {"key": "strength", "label": "Strength (0-3; higher resolution needs more)", "type": "float", "default": 2.0,
+         "min": 0, "max": 3, "step": 0.1},
+        {"key": "backend", "label": "Backend", "type": "select", "default": "directml",
+         "options": ["directml", "cuda", "tensorrt", "cpu"]},
+        {"key": "tiles", "label": "Tiles (more = less VRAM, slower)", "type": "int", "default": 1, "min": 1, "max": 8},
+        {"key": "gpu_id", "label": "GPU", "type": "int", "default": 0, "min": 0, "max": 7},
+        {"key": "num_streams", "label": "Streams (TensorRT only)", "type": "int", "default": 1, "min": 1, "max": 8},
+        {"key": "exclude", "label": "Exclude frame ranges, e.g. [10 20] [600 900]", "type": "text", "default": ""},
+    ],
+    "code": (
+        "import vs_temporalfix\n"
+        "_tf_f = clip.format\n"
+        "if _tf_f.color_family == vs.RGB:\n"
+        "    _tf = core.resize.Point(clip, format=vs.RGBH)\n"
+        "else:\n"
+        "    _tf = core.resize.Bicubic(clip, format=vs.RGBH, matrix_in_s=_MX)\n"
+        "_tf = vs_temporalfix.model(_tf, strength=$strength, exclude=$exclude or None, backend=$backend, "
+        "tiles=$tiles, num_streams=$num_streams, gpu_id=$gpu_id)\n"
+        "if _tf_f.color_family == vs.RGB:\n"
+        "    clip = core.resize.Point(_tf, format=_tf_f.id)\n"
+        "else:\n"
+        "    clip = core.resize.Bicubic(_tf, format=_tf_f.id, matrix_s=_MX, dither_type='error_diffusion')"
+    ),
+}
+FILTERS["temporalfix_classic"] = {
+    "name": "Temporal fix (classic, CPU)",
+    "desc": "vs_temporalfix classic: the original CPU version. Harder to tune and only really good on 2D animation. "
+            "Crop black borders first (they cause ghosting). Use as a POST filter. Needs vs_temporalfix (installed by Settings > Set up components).",
+    "pymod": "vs_temporalfix",
+    "params": [
+        {"key": "strength", "label": "Strength (400-700 is typical)", "type": "float", "default": 500.0, "min": 0, "step": 10},
+        {"key": "tr", "label": "Temporal radius (frames averaged)", "type": "int", "default": 6, "min": 1, "max": 20},
+        {"key": "denoise", "label": "Also remove leftover grain/flicker", "type": "bool", "default": False},
+        {"key": "exclude", "label": "Exclude frame ranges, e.g. [10 20] [600 900]", "type": "text", "default": ""},
+        {"key": "debug", "label": "Debug (show unfixed areas in pink)", "type": "bool", "default": False},
+    ],
+    "code": ("import vs_temporalfix\n"
+             "clip = vs_temporalfix.classic(clip, strength=$strength, tr=$tr, denoise=$denoise, "
+             "exclude=$exclude or None, debug=$debug)"),
+}
+
+
 def _load_custom_filters() -> None:
     f = BASE / "custom_filters.json"
     if not f.exists():
@@ -165,6 +303,7 @@ def _load_custom_filters() -> None:
             FILTERS[fid] = spec
     except Exception as e:  # never kill the server over a bad user file
         print(f"[vsgen] could not load custom_filters.json: {e}")
+
 
 _load_custom_filters()
 
@@ -184,8 +323,11 @@ BACKENDS = [
             {"key": "num_streams", "label": "Streams", "type": "int", "default": 1, "min": 1, "max": 8},
             {"key": "fast_math", "label": "Fast math", "type": "bool", "default": True},
             {"key": "exhaustive_tune", "label": "Exhaustive tune (very slow compile)", "type": "bool", "default": False},
-            {"key": "force_rebuild", "label": "Force rebuild", "type": "bool", "default": False},
-            {"key": "device_id", "label": "Device", "type": "int", "default": 0, "min": 0, "max": 7},
+            {"key": "force_rebuild", "label": "Force rebuild (delete the cached program first)", "type": "bool", "default": False},
+            # vsmlrt runs migraphx-driver with env=custom_env, which is EMPTY by default. Hand it our environment so
+            # PATH (HIP DLLs), TEMP and the Settings > extra environment variables (ROCM_PATH, HSA_*) reach the compile
+            # step. (No "Device" option: vsmlrt raises unless device_id is 0 for MIGraphX.)
+            {"key": "custom_env", "label": "env", "type": "code", "default": "dict(os.environ)", "hidden": True},
         ],
     },
     {
@@ -248,6 +390,12 @@ BACKEND_BY_ID = {b["id"]: b for b in BACKENDS}
 # --------------------------------------------------------------------------------------
 # Encoders
 # --------------------------------------------------------------------------------------
+FFV1_PROFILES = {
+    # all: FFV1 version 3, intra-only (-g 1), per-slice CRC so corruption is detectable, sliced for multithreading
+    "archival": ["-level", "3", "-coder", "1", "-context", "1", "-g", "1", "-slices", "24", "-slicecrc", "1"],
+    "fast": ["-level", "3", "-coder", "0", "-g", "1", "-slices", "24", "-slicecrc", "1"],
+}
+
 X264_PRESETS = ["ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow"]
 CODECS = [
     {"id": "libx265", "name": "x265 (HEVC, CPU)", "q_label": "CRF", "q_default": 18, "q_min": 0, "q_max": 51,
@@ -262,10 +410,24 @@ CODECS = [
      "presets": ["speed", "balanced", "quality"], "preset_default": "quality", "bits": [8, 10]},
     {"id": "h264_amf", "name": "H.264 AMF (AMD GPU)", "q_label": "QP", "q_default": 20, "q_min": 0, "q_max": 51,
      "presets": ["speed", "balanced", "quality"], "preset_default": "quality", "bits": [8]},
-    {"id": "ffv1", "name": "FFV1 (Lossless, CPU)", "q_label": "Level", "q_default": 0, "q_min": 0, "q_max": 3,
-     "presets": ["0", "1", "3"], "preset_default": "0", "bits": [8, 10, 12, 14, 16], "container": "mkv"},
+    {"id": "ffv1", "name": "FFV1 (lossless, CPU)", "q_label": "Lossless", "q_default": 0, "q_min": 0, "q_max": 0,
+     "presets": list(FFV1_PROFILES), "preset_default": "archival", "bits": [8, 10],
+     "containers": ["mkv"], "lossless": True,
+     "note": "Lossless and intra-only: files are very large (often 5-20x an x265 encode), but it is the right "
+             "choice for an intermediate you will edit or re-encode later. 'archival' = range coder (smaller), "
+             "'fast' = Golomb-Rice coder (much quicker, bigger). Matroska only."},
 ]
 CODEC_BY_ID = {c["id"]: c for c in CODECS}
+
+
+def effective_container(cfg: dict) -> str:
+    """The container actually used: the chosen one if the codec can go in it, else the codec's first choice
+    (e.g. FFV1 cannot be muxed into MP4)."""
+    e = _merge_cfg(cfg)["encode"]
+    codec = CODEC_BY_ID.get(e.get("codec"), CODECS[0])
+    allowed = codec.get("containers", ["mkv", "mp4"])
+    c = e.get("container", "mkv")
+    return c if c in allowed else allowed[0]
 
 # --------------------------------------------------------------------------------------
 # Default config (also what the UI starts from)
@@ -302,6 +464,7 @@ DEFAULT_CONFIG = {
     "threads": 0,
 }
 
+
 # --------------------------------------------------------------------------------------
 # Script generation
 # --------------------------------------------------------------------------------------
@@ -317,6 +480,7 @@ def _literal(ptype: str, value):
     if ptype == "float":
         return repr(float(value))
     return repr(value)
+
 
 def render_filter(item: dict) -> str | None:
     """item = {"id": "dfttest", "enabled": True, "params": {...}} -> python code or None."""
@@ -336,6 +500,7 @@ def render_filter(item: dict) -> str | None:
     body = Template(spec["code"]).safe_substitute(values)
     return f"# --- {spec['name']}\n{body}"
 
+
 def _merge_cfg(cfg: dict) -> dict:
     """Overlay user config onto defaults (shallow per section)."""
     out = json.loads(json.dumps(DEFAULT_CONFIG))
@@ -346,13 +511,30 @@ def _merge_cfg(cfg: dict) -> dict:
             out[k] = v
     return out
 
+
 HEADER = '''\
-import sys, json, vapoursynth as vs
+import os, sys, json, vapoursynth as vs
 core = vs.core
+
+# Folders the UI installed Python helpers into (e.g. vsmlrt.py). Embedded Python ignores PYTHONPATH.
+for _p in filter(None, os.environ.get("VSU_PYPATH", "").split(os.pathsep)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+# Plugins the UI installed: load them explicitly in case this VapourSynth build does not autoload that folder.
+_pd = os.environ.get("VSU_PLUGDIR")
+_plug_errors = {}
+if _pd and os.path.isdir(_pd):
+    for _f in sorted(os.listdir(_pd)):
+        if _f.lower().endswith(".dll"):
+            try:
+                core.std.LoadPlugin(os.path.join(_pd, _f))
+            except Exception as _e:   # already autoloaded, or a support DLL that is not a plugin
+                _plug_errors[_f] = str(_e).strip()
 
 def _log(*a):
     # NEVER print() to stdout here: vspipe sends the video stream on stdout.
-    sys.stderr.write(" ".join(str(x) for x in a) + "\n"); sys.stderr.flush()
+    sys.stderr.write(" ".join(str(x) for x in a) + "\\n"); sys.stderr.flush()
 '''
 
 SOURCE_LOADER = '''\
@@ -382,6 +564,25 @@ def _matrix(c, want):
     return m or ("709" if c.height >= 720 else "470bg")
 '''
 
+MXR_HELPER = '''\
+def _drop_mxr(path, shape, b):
+    # "Force rebuild": delete the cached MIGraphX program so vsmlrt compiles it again
+    import inspect, tempfile
+    try:
+        f = vsmlrt.get_mxr_path
+        kw = dict(network_path=path, opt_shapes=shape, fp16=b.fp16, fast_math=b.fast_math,
+                  exhaustive_tune=b.exhaustive_tune, device_id=b.device_id, short_path=b.short_path)
+        if "bf16" in inspect.signature(f).parameters:
+            kw["bf16"] = getattr(b, "bf16", False)
+        p = f(**kw)
+        for q in (p, os.path.join(tempfile.gettempdir(), os.path.splitdrive(p)[1][1:])):
+            if os.path.exists(q):
+                os.remove(q)
+                _log("[vsgen] removed cached MIGraphX program", q)
+    except Exception as e:
+        _log("[vsgen] could not clear the MIGraphX cache:", e)
+'''
+
 BACKEND_HELPER = '''\
 def _backend(name, **kw):
     import dataclasses, inspect
@@ -399,6 +600,169 @@ def _backend(name, **kw):
             kw.pop(k)
     return cls(**kw)
 '''
+
+
+# --------------------------------------------------------------------------------------
+# ONNX input inspection (no `onnx` package needed: reads just the protobuf fields we need)
+# --------------------------------------------------------------------------------------
+_CHANNEL_CACHE: dict = {}
+
+
+def _pb_varint(buf, i):
+    shift = v = 0
+    while True:
+        b = buf[i]
+        i += 1
+        v |= (b & 0x7F) << shift
+        if not b & 0x80:
+            return v, i
+        shift += 7
+
+
+def _pb_fields(buf, start, end):
+    """Yield (field_number, wire_type, value) of one protobuf message; length-delimited values come back as (start, end)."""
+    i = start
+    while i < end:
+        key, i = _pb_varint(buf, i)
+        fn, wt = key >> 3, key & 7
+        if wt == 0:
+            v, i = _pb_varint(buf, i)
+            yield fn, wt, v
+        elif wt == 2:
+            n, i = _pb_varint(buf, i)
+            yield fn, wt, (i, i + n)
+            i += n
+        elif wt == 1:
+            yield fn, wt, (i, i + 8)
+            i += 8
+        elif wt == 5:
+            yield fn, wt, (i, i + 4)
+            i += 4
+        else:
+            raise ValueError("unsupported protobuf wire type")
+
+
+def _pb_blobs(buf, start, end):
+    """Only the length-delimited fields of a message: (field_number, (start, end))."""
+    for fn, wt, v in _pb_fields(buf, start, end):
+        if wt == 2:
+            yield fn, v
+
+
+def onnx_input_shape(path: str) -> list | None:
+    """Shape of the first real (non-initializer) 4-D graph input as [N, C, H, W]; symbolic/dynamic dims are None.
+    Layout: ModelProto.graph(7) -> GraphProto.input(11) = ValueInfoProto{name(1), type(2)} ->
+    TypeProto.tensor_type(1) -> Tensor.shape(2) -> TensorShapeProto.dim(1) -> Dimension.dim_value(1)."""
+    import mmap
+    try:
+        with open(path, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as buf:
+            graph = next((span for fn, span in _pb_blobs(buf, 0, len(buf)) if fn == 7), None)
+            if graph is None:
+                return None
+            inits, inputs = set(), []
+            for fn, span in _pb_blobs(buf, *graph):
+                if fn == 5:                                    # initializer: TensorProto.name = field 8
+                    inits.update(bytes(buf[a:b]) for f2, (a, b) in _pb_blobs(buf, *span) if f2 == 8)
+                elif fn == 11:
+                    inputs.append(span)
+            for span in inputs:
+                name, shape = b"", None
+                for f2, sp2 in _pb_blobs(buf, *span):
+                    if f2 == 1:
+                        name = bytes(buf[sp2[0]:sp2[1]])
+                    elif f2 == 2:
+                        for f3, sp3 in _pb_blobs(buf, *sp2):               # tensor_type
+                            if f3 != 1:
+                                continue
+                            for f4, sp4 in _pb_blobs(buf, *sp3):           # shape
+                                if f4 != 2:
+                                    continue
+                                shape = []
+                                for f5, sp5 in _pb_blobs(buf, *sp4):       # dim
+                                    if f5 == 1:
+                                        shape.append(next((v for f6, w6, v in _pb_fields(buf, *sp5)
+                                                           if f6 == 1 and w6 == 0), None))
+                if name not in inits and shape is not None and len(shape) == 4:
+                    return shape
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def onnx_op_types(path: str) -> set[str]:
+    """Operator types used by the top-level graph (ModelProto.graph(7) -> GraphProto.node(1) -> NodeProto.op_type(4))."""
+    import mmap
+    ops: set[str] = set()
+    try:
+        with open(path, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as buf:
+            graph = next((span for fn, span in _pb_blobs(buf, 0, len(buf)) if fn == 7), None)
+            if graph is None:
+                return ops
+            for fn, span in _pb_blobs(buf, *graph):
+                if fn == 1:
+                    for f2, (a, b) in _pb_blobs(buf, *span):
+                        if f2 == 4:
+                            ops.add(bytes(buf[a:b]).decode("ascii", "replace"))
+    except (OSError, ValueError, IndexError):
+        pass
+    return ops
+
+
+# Ops the NCNN backend's built-in ONNX converter rejects ("Shape/Mod not supported yet"). They show up in models
+# exported with dynamic shapes (typically transformer / Swin-style networks).
+NCNN_UNSUPPORTED_OPS = ("Shape", "Mod")
+
+
+def model_frames_in(path: str) -> int:
+    """How many consecutive RGB frames the model takes per inference: input channels / 3 (1 for ordinary models).
+    e.g. a 1x27xHxW model is a 9-frame video model. Unknown / not a multiple of 3 -> 1."""
+    try:
+        key = (path, os.path.getmtime(path))
+    except OSError:
+        return 1
+    if key not in _CHANNEL_CACHE:
+        shape = onnx_input_shape(path)
+        ch = shape[1] if shape else None
+        _CHANNEL_CACHE[key] = ch // 3 if ch and ch > 3 and ch % 3 == 0 else 1
+    return _CHANNEL_CACHE[key]
+
+
+_NAME_CACHE: dict = {}
+
+
+def onnx_input_name(path: str) -> str | None:
+    """Name of the first real (non-initializer) graph input. vsmlrt.inference() assumes it is called "input" and
+    hands that name to migraphx-driver (--input-dim @input ...) / trtexec, so models exported with another name
+    would fail to compile. vsmlrt can look it up itself, but only with the `onnx` package, which the portable
+    build does not have."""
+    import mmap
+    try:
+        key = (path, os.path.getmtime(path))
+    except OSError:
+        return None
+    if key in _NAME_CACHE:
+        return _NAME_CACHE[key]
+    name = None
+    try:
+        with open(path, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as buf:
+            graph = next((span for fn, span in _pb_blobs(buf, 0, len(buf)) if fn == 7), None)
+            if graph is not None:
+                inits, inputs = set(), []
+                for fn, span in _pb_blobs(buf, *graph):
+                    if fn == 5:
+                        inits.update(bytes(buf[a:b]) for f2, (a, b) in _pb_blobs(buf, *span) if f2 == 8)
+                    elif fn == 11:
+                        inputs.append(span)
+                for span in inputs:
+                    nm = next((bytes(buf[a:b]) for f2, (a, b) in _pb_blobs(buf, *span) if f2 == 1), None)
+                    if nm and nm not in inits:
+                        name = nm.decode("utf-8")
+                        break
+    except (OSError, ValueError, IndexError, UnicodeDecodeError):
+        name = None
+    _NAME_CACHE[key] = name
+    return name
+
 
 def build_script(cfg: dict, input_path: str, mode: str = "encode", frame: int = 0) -> str:
     """
@@ -442,6 +806,8 @@ def build_script(cfg: dict, input_path: str, mode: str = "encode", frame: int = 
         for p in backend["params"]:
             v = bp.get(p["key"], p["default"])
             kw[p["key"]] = _literal(p["type"], v)
+        # "Force rebuild" is not a vsmlrt option: implemented here (see MXR_HELPER)
+        force_rebuild = kw.pop("force_rebuild", "False") == "True"
         kwargs = ", ".join(f"{k}={v}" for k, v in kw.items())
         tile = int(m.get("tile") or 0)
         overlap = int(m.get("overlap") or 0)
@@ -452,11 +818,32 @@ def build_script(cfg: dict, input_path: str, mode: str = "encode", frame: int = 
         L.append("else:")
         L.append(f"    clip = core.resize.Bicubic(clip, format={rgb_fmt})")
         model_path = str(m["path"])
+        win = model_frames_in(model_path)
+        src_arg = "clip"
+        if win > 1:
+            # Video model (input channels = 3 x frames): feed a sliding window of consecutive frames. vsmlrt
+            # concatenates the planes of the clips in the list. The ends are padded by repeating the first/last frame.
+            before, after = win // 2, win - 1 - win // 2
+            L.append(f"# model takes {win} frames ({win * 3} channels): window = frames n-{before} .. n+{after}")
+            L.append("_n = clip.num_frames")
+            pad = "clip"
+            if before:
+                pad = f"clip[0] * {before} + {pad}"
+            if after:
+                pad = f"{pad} + clip[-1] * {after}"
+            L.append(f"_padded = {pad}")
+            L.append(f"_window = [_padded[_i:_i + _n] for _i in range({win})]")
+            src_arg = "_window"
+        in_name = onnx_input_name(model_path)
+        in_arg = f", input_name={in_name!r}" if in_name else ""
+        if force_rebuild and backend["id"] == "migx":
+            L.append(MXR_HELPER)
+            L.append(f"_drop_mxr({model_path!r}, {f'({tile}, {tile})' if tile > 0 else '(clip.width, clip.height)'}, _backend_obj)")
         if tile > 0:
-            L.append(f"clip = vsmlrt.inference(clip, {model_path!r}, overlap=({overlap}, {overlap}), "
-                     f"tilesize=({tile}, {tile}), backend=_backend_obj)")
+            L.append(f"clip = vsmlrt.inference({src_arg}, {model_path!r}, overlap=({overlap}, {overlap}), "
+                     f"tilesize=({tile}, {tile}), backend=_backend_obj{in_arg})")
         else:
-            L.append(f"clip = vsmlrt.inference(clip, {model_path!r}, backend=_backend_obj)")
+            L.append(f"clip = vsmlrt.inference({src_arg}, {model_path!r}, backend=_backend_obj{in_arg})")
         L.append("")
 
     # Back to the output format (+ optional final resize in one zimg call)
@@ -504,6 +891,7 @@ if _rep:
 clip.set_output()''')
     return "\n".join(L) + "\n"
 
+
 # --------------------------------------------------------------------------------------
 # ffmpeg
 # --------------------------------------------------------------------------------------
@@ -514,6 +902,7 @@ FF_MATRIX = {
     "2020ncl": ("bt2020nc", "bt2020", "bt2020-10"),
 }
 SWS_MATRIX = {"709": "bt709", "470bg": "bt601", "170m": "bt601", "2020ncl": "bt2020"}
+
 
 def build_ffmpeg(cfg: dict, ffmpeg: str, source_file: str, out_file: str, matrix: str) -> list[str]:
     cfg = _merge_cfg(cfg)
@@ -527,7 +916,7 @@ def build_ffmpeg(cfg: dict, ffmpeg: str, source_file: str, out_file: str, matrix
     preset = str(e.get("preset") or codec["preset_default"])
     if preset not in codec["presets"]:   # e.g. leftover preset from a different encoder
         preset = codec["preset_default"]
-    container = e.get("container", "mkv")
+    container = effective_container(cfg)
 
     cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-nostats", "-y",
            "-f", "yuv4mpegpipe", "-i", "-"]
@@ -556,26 +945,7 @@ def build_ffmpeg(cfg: dict, ffmpeg: str, source_file: str, out_file: str, matrix
     elif cid == "av1_amf":
         cmd += ["-c:v", "av1_amf", "-quality", preset, "-rc", "cqp", "-qp_i", str(q), "-qp_p", str(q)]
     elif cid == "ffv1":
-        # FFV1 lossless encoding
-        cmd += ["-c:v", "ffv1", "-level", str(q)]
-        # Set pixel format based on bit depth
-        if bits <= 8:
-            pix = "yuv420p"
-        elif bits <= 10:
-            pix = "yuv420p10le"
-        elif bits <= 12:
-            pix = "yuv420p12le"
-        elif bits <= 14:
-            pix = "yuv420p14le"
-        else:
-            pix = "yuv420p16le"
-        cmd += ["-pix_fmt", pix]
-        cs, cp, ct = FF_MATRIX.get(matrix, FF_MATRIX["709"])
-        cmd += ["-colorspace", cs, "-color_primaries", cp, "-color_trc", ct, "-color_range", "tv"]
-        # Skip the normal pixel format setting since we already did it above
-        cmd.append(out_file)
-        return cmd
-
+        cmd += ["-c:v", "ffv1", *FFV1_PROFILES[preset]]
     is_amf = cid.endswith("_amf")
     pix = ("p010le" if is_amf else "yuv420p10le") if bits == 10 else "yuv420p"
     cmd += ["-pix_fmt", pix]
@@ -600,17 +970,33 @@ def build_ffmpeg(cfg: dict, ffmpeg: str, source_file: str, out_file: str, matrix
     cmd.append(out_file)
     return cmd
 
+
 def build_preview_ffmpeg(ffmpeg: str, out_png: str, matrix: str) -> list[str]:
     m = SWS_MATRIX.get(matrix, "bt709")
     return [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-f", "yuv4mpegpipe", "-i", "-",
             "-frames:v", "1", "-vf", f"scale=in_color_matrix={m}:in_range=tv,format=rgb24", out_png]
 
+
 # --------------------------------------------------------------------------------------
 # Environment probe script (run through vspipe -i)
 # --------------------------------------------------------------------------------------
 PROBE_SCRIPT = '''\
-import json, shutil, importlib.util, vapoursynth as vs
+import os, sys, json, shutil, importlib.util, vapoursynth as vs
 core = vs.core
+for _p in filter(None, os.environ.get("VSU_PYPATH", "").split(os.pathsep)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+# Plugins the UI installed: load them explicitly in case this VapourSynth build does not autoload that folder.
+_pd = os.environ.get("VSU_PLUGDIR")
+_plug_errors = {}
+if _pd and os.path.isdir(_pd):
+    for _f in sorted(os.listdir(_pd)):
+        if _f.lower().endswith(".dll"):
+            try:
+                core.std.LoadPlugin(os.path.join(_pd, _f))
+            except Exception as _e:   # already autoloaded, or a support DLL that is not a plugin
+                _plug_errors[_f] = str(_e).strip()
 res = {}
 try:
     res["plugins"] = sorted({p.namespace for p in core.plugins()})
@@ -621,7 +1007,7 @@ try:
 except Exception:
     res["vs_version"] = "unknown"
 res["pymods"] = {m: (importlib.util.find_spec(m) is not None) for m in
-                 ("vsmlrt", "havsfunc", "mvsfunc", "vstools", "vsdenoise", "onnx", "numpy")}
+                 ("vsmlrt", "havsfunc", "mvsfunc", "vstools", "vsdenoise", "vs_temporalfix", "onnx", "numpy")}
 res["backends"] = []
 res["vsmlrt_path"] = None
 try:
@@ -632,6 +1018,11 @@ try:
 except Exception as e:
     res["vsmlrt_error"] = str(e)
 res["migraphx_driver"] = shutil.which("migraphx-driver")
+res["plugin_dir"] = _pd
+res["plugin_files"] = sorted(os.listdir(_pd)) if _pd and os.path.isdir(_pd) else []
+# load errors of OUR plugin DLLs ("already loaded" just means autoload got there first)
+res["plugin_errors"] = {k: v for k, v in _plug_errors.items()
+                        if k.lower().startswith(("vs", "bestsource")) and "already" not in v.lower()}
 out = globals().get("out")
 if out:
     with open(out, "w", encoding="utf-8") as f:
