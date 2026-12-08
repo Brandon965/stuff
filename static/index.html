@@ -4,239 +4,204 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>VS Upscale</title>
-<style>
-:root{
-  --bg:#0f1115; --panel:#171a21; --panel2:#1d212a; --line:#2a2f3b; --text:#e6e8ee; --dim:#9aa3b5;
-  --accent:#5eb1ff; --accent-d:#2f6fa8; --ok:#4cc38a; --warn:#e8b64a; --bad:#ef6b6b;
-  --mono:ui-monospace,SFMono-Regular,Consolas,Menlo,monospace;
-}
-*{box-sizing:border-box}
-html,body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,Segoe UI,Roboto,sans-serif}
-header{display:flex;align-items:center;gap:16px;padding:12px 20px;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--bg);z-index:5;flex-wrap:wrap}
-h1{font-size:16px;margin:0;font-weight:650;letter-spacing:.2px}
-.chips{display:flex;gap:6px;flex-wrap:wrap;flex:1}
-.chip{font-size:12px;padding:2px 9px;border-radius:99px;border:1px solid var(--line);color:var(--dim);background:var(--panel)}
-.chip.ok{color:var(--ok);border-color:#2b5a45}.chip.bad{color:var(--bad);border-color:#6a3434}
-main{display:grid;grid-template-columns:minmax(420px,1fr) minmax(420px,1fr);gap:16px;padding:16px 20px;max-width:1700px;margin:0 auto}
-@media(max-width:1000px){main{grid-template-columns:1fr}}
-.col{display:flex;flex-direction:column;gap:16px;min-width:0}
-.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
-.card>h2{font-size:13px;text-transform:uppercase;letter-spacing:.8px;color:var(--dim);margin:0 0 10px;font-weight:600;display:flex;align-items:center;gap:8px}
-.card>h2 .sp{flex:1}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px 12px}
-.field{display:flex;flex-direction:column;gap:3px;min-width:0}
-.field>label{font-size:12px;color:var(--dim)}
-.field.check{flex-direction:row;align-items:center;gap:8px;padding-top:16px}
-.field.check>label{color:var(--text)}
-input[type=text],input[type=number],select,textarea{width:100%;background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:6px 8px;font:inherit;min-width:0}
-textarea{resize:vertical;font-family:var(--mono);font-size:12.5px}
-input:focus,select:focus,textarea:focus{outline:1px solid var(--accent);border-color:var(--accent)}
-button{background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:6px 12px;font:inherit;cursor:pointer}
-button:hover{border-color:var(--accent)}
-button.primary{background:var(--accent-d);border-color:var(--accent-d);color:#fff}
-button.primary:hover{background:#3a82c4}
-button.small{padding:2px 8px;font-size:12px}
-button.danger:hover{border-color:var(--bad);color:var(--bad)}
-button:disabled{opacity:.5;cursor:default}
-.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-.row>.grow{flex:1;min-width:120px}
-.dim{color:var(--dim)} .small{font-size:12px}
-.note{font-size:12px;color:var(--dim);margin:8px 0 0}
-.note.warn{color:var(--warn)} .note.bad{color:var(--bad)}
-.seg{display:flex;flex-wrap:wrap;gap:6px}
-.seg button{display:flex;align-items:center;gap:7px}
-.seg button.on{background:var(--accent-d);border-color:var(--accent);color:#fff}
-.dot{width:8px;height:8px;border-radius:50%;background:#555;display:inline-block}
-.dot.ok{background:var(--ok)}.dot.bad{background:var(--bad)}
-.fcard{border:1px solid var(--line);border-radius:8px;margin-bottom:8px;background:var(--panel2)}
-.fcard.off{opacity:.55}
-.fhead{display:flex;align-items:center;gap:8px;padding:6px 8px}
-.fhead .name{flex:1;font-weight:600;cursor:pointer;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.fbody{padding:4px 10px 10px;border-top:1px solid var(--line)}
-.badge{font-size:11px;padding:1px 7px;border-radius:99px;background:#3a2f12;color:var(--warn)}
-.add{display:flex;gap:8px;margin-top:4px}
-.empty{color:var(--dim);font-size:12.5px;padding:2px 0 8px}
-pre#script{margin:0;max-height:380px;overflow:auto;background:#0b0d11;border:1px solid var(--line);border-radius:8px;padding:10px;font:12px/1.5 var(--mono);color:#cdd6e8;white-space:pre}
-.cmp{position:relative;margin-top:10px;border:1px solid var(--line);border-radius:8px;overflow:hidden;background:#000}
-.cmp img{display:block;width:100%;height:auto}
-.cmp .top{position:absolute;inset:0}
-.cmp .tag{position:absolute;top:6px;font-size:11px;background:#000a;padding:1px 6px;border-radius:4px}
-.job{border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin-bottom:8px;background:var(--panel2)}
-.job.sel{border-color:var(--accent)}
-.job .t{display:flex;gap:8px;align-items:center}
-.job .t .n{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.st{font-size:11px;padding:1px 8px;border-radius:99px;border:1px solid var(--line)}
-.st.running{color:var(--accent);border-color:var(--accent-d)}.st.done{color:var(--ok);border-color:#2b5a45}
-.st.failed{color:var(--bad);border-color:#6a3434}.st.cancelled{color:var(--warn)}
-.bar{height:6px;background:#0b0d11;border-radius:99px;overflow:hidden;margin:7px 0 4px}
-.bar>i{display:block;height:100%;background:var(--accent);width:0;transition:width .3s}
-.bar.done>i{background:var(--ok)}
-pre#log{margin:0;max-height:260px;overflow:auto;background:#0b0d11;border:1px solid var(--line);border-radius:8px;padding:8px;font:12px/1.45 var(--mono);color:#b9c3d6;white-space:pre-wrap;word-break:break-all}
-table{border-collapse:collapse;width:100%;font-size:12.5px}
-th,td{text-align:left;padding:4px 8px;border-bottom:1px solid var(--line)}
-th{color:var(--dim);font-weight:600}
-.modal{position:fixed;inset:0;background:#000a;display:none;align-items:center;justify-content:center;z-index:20;padding:20px}
-.modal.on{display:flex}
-.modal .box{background:var(--panel);border:1px solid var(--line);border-radius:12px;width:min(760px,100%);max-height:88vh;display:flex;flex-direction:column}
-.modal .box>header{position:static;border:0;padding:12px 16px}
-.modal .body{padding:0 16px 12px;overflow:auto;flex:1}
-.modal .foot{padding:10px 16px;border-top:1px solid var(--line);display:flex;gap:8px;justify-content:flex-end}
-.fsitem{display:flex;gap:8px;align-items:center;padding:4px 6px;border-radius:6px;cursor:pointer}
-.fsitem:hover{background:var(--panel2)}
-.fsitem .sz{margin-left:auto;color:var(--dim);font-size:12px}
-details summary{cursor:pointer;color:var(--dim);font-size:12.5px;margin:8px 0 4px}
-.banner{background:#3a1d1d;border:1px solid #6a3434;color:#ffb4b4;border-radius:8px;padding:8px 12px;margin:12px 20px 0;display:none}
-.banner.on{display:block}
-.comp{display:flex;gap:10px;align-items:flex-start;padding:7px 0;border-bottom:1px solid var(--line)}
-.comp input{margin-top:3px}
-.comp .meta{flex:1;min-width:0}
-.comp .meta .d{color:var(--dim);font-size:12px}
-.comp .stat{font-size:11px;padding:1px 8px;border-radius:99px;border:1px solid var(--line);white-space:nowrap;margin-top:1px}
-.comp .stat.ok{color:var(--ok);border-color:#2b5a45}.comp .stat.bad{color:var(--bad);border-color:#6a3434}
-.setup h3{font-size:13px;text-transform:uppercase;letter-spacing:.8px;color:var(--dim);margin:14px 0 4px;font-weight:600}
-pre#setupLog{margin:8px 0 0;max-height:200px;overflow:auto;background:#0b0d11;border:1px solid var(--line);border-radius:8px;padding:8px;font:12px/1.45 var(--mono);color:#b9c3d6;white-space:pre-wrap;word-break:break-all}
-</style>
+<link rel="stylesheet" href="/static/css/app.css?v=__V__">
 </head>
 <body>
-<header>
+<header id="top">
   <h1>VS Upscale</h1>
-  <div class="chips" id="chips"></div>
+  <div class="presetbar">
+    <label for="presetSel">Preset</label>
+    <select id="presetSel"></select>
+    <button id="presetLoad" class="small" style="display:none" tabindex="-1" aria-hidden="true">Load</button>
+    <div class="dd" id="presetMenu">
+      <button class="ddbtn small" title="Save or delete presets" aria-haspopup="menu" aria-expanded="false">⋯</button>
+      <div class="ddmenu" role="menu"><button id="presetSave">Save as…</button><button id="presetDel" class="danger">Delete</button></div>
+    </div>
+  </div>
+  <div class="sepv"></div>
+  <div class="backendbar">
+    <label for="backendSel">Backend</label>
+    <select id="backendSel"></select>
+  </div>
+  <span class="grow" id="chips" style="flex:1"></span>
+  <button class="primary" id="btnStart" title="Adds the input file with the current filters, model and output settings to the queue">Add to queue</button>
+  <button id="btnLib" title="Model library: tags, notes, favourites, last used">Models</button>
+  <button id="btnConsole" title="Console: converter, upscaling and install/plugin logs">Console <span id="conDot" class="dim small"></span></button>
   <button id="btnSettings">Settings</button>
 </header>
-<div class="banner" id="banner"></div>
 
-<main>
-<!-- ================= LEFT: configuration ================= -->
-<div class="col">
+<nav id="rail">
+  <button class="tab" data-fly="input" title="Input">
+    <svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>Input</button>
+  <button class="tab" data-fly="output" title="Output and encoding">
+    <svg viewBox="0 0 24 24"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19h14"/></svg>Output</button>
+</nav>
 
-  <section class="card">
-    <h2>Presets</h2>
-    <div class="row">
-      <select id="presetSel" class="grow"></select>
-      <button id="presetLoad">Load</button>
-      <button id="presetSave">Save as…</button>
-      <button id="presetDel" class="danger">Delete</button>
+<aside class="fly" id="fly-input" data-fly="input">
+  <div class="fh"><h2>Input</h2><button class="small" id="btnBrowse">Browse…</button><button class="pinbtn" data-pin="input" title="Keep this panel open"><svg viewBox="0 0 24 24"><path d="M9 3h6l-1 6 4 3v2H6v-2l4-3zM12 14v7"/></svg>Pin</button></div>
+  <div class="fb">
+    <div class="stage">
+      <input type="text" id="inputs" placeholder="Path to the video file (or press Browse…)" spellcheck="false">
+      <p class="note">Picking another file replaces this one. Preview, Benchmark and Add to queue all use it.</p>
+    </div>
+    <div class="stage">
+      <div class="grid">
+        <div class="field"><label>Source filter</label><select id="srcPlugin"></select></div>
+        <div class="field"><label>Colour matrix</label><select id="srcMatrix"></select></div>
+        <div class="field"><label>VS threads (0 = auto)</label><input type="number" id="threads" min="0" max="64"></div>
+      </div>
+    </div>
+  </div>
+</aside>
+
+<aside class="fly" id="fly-output" data-fly="output">
+  <div class="fh"><h2>Output &amp; encoding</h2><button class="pinbtn" data-pin="output" title="Keep this panel open"><svg viewBox="0 0 24 24"><path d="M9 3h6l-1 6 4 3v2H6v-2l4-3zM12 14v7"/></svg>Pin</button></div>
+  <div class="fb">
+    <div class="stage">
+      <div class="grid">
+        <div class="field"><label>Final size</label>
+          <select id="rsMode"><option value="none">Native model output</option><option value="height">Fit to height</option><option value="scale">Scale factor of source</option></select></div>
+        <div class="field" id="fHeight"><label>Height (px)</label><input type="number" id="rsHeight" min="2" step="2"></div>
+        <div class="field" id="fScale"><label>Factor</label><input type="number" id="rsScale" min="0.1" step="0.1"></div>
+        <div class="field"><label>Resize kernel</label><select id="rsKernel"></select></div>
+      </div>
+    </div>
+    <div class="stage">
+      <div class="grid">
+        <div class="field"><label>Container</label><select id="container"><option>mkv</option><option>mp4</option></select></div>
+        <div class="field"><label>Encoder</label><select id="codec"></select></div>
+        <div class="field"><label id="qLabel">CRF</label><input type="number" id="quality"></div>
+        <div class="field"><label>Preset</label><select id="preset"></select></div>
+        <div class="field"><label>Bit depth</label><select id="bits"></select></div>
+        <div class="field"><label>Audio</label><select id="audio"><option value="copy">Copy</option><option value="aac">AAC</option><option value="opus">Opus</option><option value="none">None</option></select></div>
+        <div class="field"><label>Audio kbps</label><input type="number" id="abr" min="32" step="16"></div>
+        <div class="field"><label>Subtitles / fonts</label><select id="subs"><option value="copy">Copy</option><option value="none">None</option></select></div>
+      </div>
+      <p class="note" id="codecNote" style="display:none"></p>
+      <div class="field" style="margin-top:10px"><label>Extra ffmpeg args</label><input type="text" id="extra" placeholder="e.g. -x265-params aq-mode=3" spellcheck="false"></div>
+      <div class="field" style="margin-top:10px"><label>Output folder (empty = next to source)</label><input type="text" id="outDir" spellcheck="false"></div>
+    </div>
+  </div>
+</aside>
+
+
+<div id="app">
+  <section id="stage">
+    <div class="pvbar">
+      <div class="field" style="width:86px"><label>Frame #</label><input type="number" id="pvFrame" min="0" value="500"></div>
+      <div class="field" style="width:86px" title="1 = a single image. More than 1 renders that many consecutive frames from Frame # as a short clip you can play and compare (about 2 s at 24 fps = 48)."><label>Frames</label><input type="number" id="pvCount" min="1" max="480" value="1"></div>
+      <button id="btnPreview" class="primary">Render preview</button>
+      <button class="danger" id="btnPvCancel" style="display:none">Cancel</button>
+      <span class="dim small" id="pvStatus"></span>
+      <span class="grow"></span>
+      <div class="dd" id="pvModes" title="How the two frames are compared (keys 1-5)">
+        <button class="ddbtn" id="pvModeBtn" aria-haspopup="menu" aria-expanded="false"><span id="pvModeLabel">Slider</span><svg class="chev" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button>
+        <div class="ddmenu" role="menu">
+          <button data-m="slider">Slider</button><button data-m="click">A/B click</button><button data-m="side">Side by side</button><button data-m="zoom">Zoom sync</button><button data-m="diff" title="Difference heat map between A and B">Diff</button>
+        </div>
+      </div>
+    </div>
+    <div class="pvsel" id="pvSel"></div>
+    <div id="pvBox" class="pvview"></div>
+    <div class="tl" id="tl">
+      <div class="tlbar" id="tlBar"></div>
+      <div class="tlrow"><button class="small" id="tlPrev" title="Previous frame">‹</button><button class="small" id="tlNext" title="Next frame">›</button>
+        <span id="tlTime"></span><span class="grow"></span><span title="Hover the timeline for a thumbnail, click or drag to pick the preview frame. ● = already previewed">Hover or drag the timeline to pick a frame <span style="color:var(--warn,#d9a441)">●</span></span>
+        <details class="multi"><summary class="small dim">Compare several models…</summary>
+          <div class="multipop"><div id="pvModels" style="max-height:160px;overflow:auto;margin:6px 0"></div><button id="btnPvMulti">Render selected</button></div>
+        </details></div>
+      <div class="tlpop" id="tlPop"><img id="tlImg" alt=""><div class="cap" id="tlCap"></div></div>
     </div>
   </section>
 
-  <section class="card">
-    <h2>Input <span class="sp"></span><button class="small" id="btnBrowse">Browse…</button></h2>
-    <textarea id="inputs" rows="3" placeholder="One video path per line (each becomes its own job)" spellcheck="false"></textarea>
-    <div class="grid" style="margin-top:10px">
-      <div class="field"><label>Source filter</label><select id="srcPlugin"></select></div>
-      <div class="field"><label>Colour matrix</label><select id="srcMatrix"></select></div>
-      <div class="field"><label>VS threads (0 = auto)</label><input type="number" id="threads" min="0" max="64"></div>
-    </div>
+  <section id="chainbar">
+    <div class="cbhead"><b>Pipeline</b><span class="grow"></span><span id="estimate" class="est"></span><b style="display:none"></b><span class="dim small cbhint" title="Source → pre filters → model(s) → post filters → Output. Click a node to edit it, drag to reorder, + to insert a filter or another model.">Source → filters → model(s) → Output</span></div>
+    <div id="chainStrip"></div>
   </section>
 
-  <section class="card">
-    <h2>Pre filters <span class="sp"></span><span class="dim small">before upscaling (YUV)</span></h2>
-    <div id="chain-pre"></div>
-    <div class="add"><select id="add-pre" class="grow"></select><button id="addbtn-pre">Add</button></div>
-  </section>
-
-  <section class="card">
-    <h2>Upscale model</h2>
-    <div class="row">
-      <select id="modelSel" class="grow"></select>
-      <button id="modelRefresh" title="Rescan model folders">Rescan</button>
-      <button id="modelUpload">Upload .onnx</button>
-      <input type="file" id="modelFile" accept=".onnx" hidden>
+  <section id="dock">
+    <div id="dockGrip" title="Drag to resize"></div>
+    <div class="docktabs">
+      <button data-d="console" class="on">Console</button><button data-d="log">Job log <span class="dim small" id="logTitle"></span></button><button data-d="bench">Benchmark</button><button data-d="script">Script</button>
+      <span class="grow"></span>
+      <span id="conTools"><span id="conFilters" style="display:flex;gap:4px"></span>
+        <div class="dd" id="conMenu"><button class="ddbtn small" title="Auto-scroll, copy, clear" aria-haspopup="menu" aria-expanded="false">⋯</button>
+          <div class="ddmenu" role="menu"><label class="ddchk"><input type="checkbox" id="conStick" checked>Auto-scroll</label>
+            <button id="conCopy">Copy log</button><button id="conClear">Clear log</button></div></div></span>
+      <button class="small" id="dockToggle" title="Collapse / expand">▾</button>
     </div>
-    <p class="note" id="modelNote"></p>
-
-    <div style="margin-top:12px" class="small dim">Backend</div>
-    <div class="seg" id="backendSeg" style="margin-top:4px"></div>
-    <p class="note" id="backendDesc"></p>
-    <div class="grid" id="backendParams" style="margin-top:8px"></div>
-
-    <div class="grid" style="margin-top:12px">
-      <div class="field"><label>Tile size (0 = full frame)</label><input type="number" id="tile" min="0" step="16"></div>
-      <div class="field"><label>Tile overlap</label><input type="number" id="overlap" min="0" step="2"></div>
-      <div class="field"><label>Model I/O format</label><select id="ioFmt"><option>RGBS</option><option>RGBH</option></select></div>
-    </div>
-    <p class="note" id="tileNote"></p>
-  </section>
-
-  <section class="card">
-    <h2>Post filters <span class="sp"></span><span class="dim small">after upscaling (10/8-bit YUV)</span></h2>
-    <div id="chain-post"></div>
-    <div class="add"><select id="add-post" class="grow"></select><button id="addbtn-post">Add</button></div>
-  </section>
-
-  <section class="card">
-    <h2>Output &amp; encoding</h2>
-    <div class="grid">
-      <div class="field"><label>Final size</label>
-        <select id="rsMode"><option value="none">Native model output</option><option value="height">Fit to height</option><option value="scale">Scale factor of source</option></select></div>
-      <div class="field" id="fHeight"><label>Height (px)</label><input type="number" id="rsHeight" min="2" step="2"></div>
-      <div class="field" id="fScale"><label>Factor</label><input type="number" id="rsScale" min="0.1" step="0.1"></div>
-      <div class="field"><label>Resize kernel</label><select id="rsKernel"></select></div>
-    </div>
-    <div class="grid" style="margin-top:10px">
-      <div class="field"><label>Container</label><select id="container"><option>mkv</option><option>mp4</option></select></div>
-      <div class="field"><label>Encoder</label><select id="codec"></select></div>
-      <div class="field"><label id="qLabel">CRF</label><input type="number" id="quality"></div>
-      <div class="field"><label>Preset</label><select id="preset"></select></div>
-      <div class="field"><label>Bit depth</label><select id="bits"></select></div>
-      <div class="field"><label>Audio</label><select id="audio"><option value="copy">Copy</option><option value="aac">AAC</option><option value="opus">Opus</option><option value="none">None</option></select></div>
-      <div class="field"><label>Audio kbps</label><input type="number" id="abr" min="32" step="16"></div>
-      <div class="field"><label>Subtitles / fonts</label><select id="subs"><option value="copy">Copy</option><option value="none">None</option></select></div>
-    </div>
-    <p class="note" id="codecNote" style="display:none"></p>
-    <div class="field" style="margin-top:10px"><label>Extra ffmpeg args</label><input type="text" id="extra" placeholder="e.g. -x265-params aq-mode=3" spellcheck="false"></div>
-    <div class="field" style="margin-top:10px"><label>Output folder (empty = next to source)</label><input type="text" id="outDir" spellcheck="false"></div>
-  </section>
-
-  <section class="card">
-    <div class="row">
-      <button class="primary grow" id="btnStart">Add to queue</button>
-    </div>
-    <p class="note">Uses the first path above for Preview and Benchmark; every path becomes an encode job.</p>
-  </section>
-</div>
-
-<!-- ================= RIGHT: preview / queue ================= -->
-<div class="col">
-
-  <section class="card">
-    <h2>Preview frame</h2>
-    <div class="row">
-      <div class="field" style="width:120px"><label>Frame #</label><input type="number" id="pvFrame" min="0" value="500"></div>
-      <button id="btnPreview" style="margin-top:16px">Render preview</button>
-      <span class="dim small" id="pvStatus" style="margin-top:16px"></span>
-    </div>
-    <div id="pvBox"></div>
-  </section>
-
-  <section class="card">
-    <h2>Benchmark <span class="sp"></span><span class="dim small">swap backend, rerun, compare</span></h2>
+    <div class="dockbody">
+      <pre id="conOut" class="dpane" data-d="console"></pre>
+      <pre id="log" class="dpane" data-d="log" style="display:none"></pre>
+      <div class="dpane" data-d="bench" style="display:none">
     <div class="row">
       <div class="field" style="width:120px"><label>Frames</label><input type="number" id="bnFrames" min="10" value="120"></div>
+      <label class="check" style="margin-top:18px" title="Times decode, filters, each model and the encoder separately (a few extra passes)"><input type="checkbox" id="bnStages" checked> Break down by stage</label>
       <button id="btnBench" style="margin-top:16px">Run benchmark</button>
+      <button class="danger" id="btnBnCancel" style="margin-top:16px;display:none">Cancel</button>
     </div>
     <div id="bnTable" style="margin-top:10px"></div>
-    <p class="note">"Init" is script start-up, which includes the one-off MIGraphX compile. Run a model twice on MIGX to see the cached start-up time.</p>
+    <p class="note">With <b>Break down by stage</b> the benchmark runs the pipeline in pieces (decode, pre filters, each model, convert + post filters, then the real encoder) and shows which one limits your speed. The measured speed also feeds the time estimate above the pipeline. "Init" is script start-up, which includes any one-off model compile or engine build. Run a model twice to see the cached start-up time.</p>
+
+      </div>
+      <div class="dpane" data-d="script" style="display:none"><div class="row" style="margin-bottom:6px"><span class="dim small grow">Read-only. This exact script is what vspipe runs.</span><button class="small" id="btnCopy">Copy</button></div><pre id="script"></pre></div>
+    </div>
   </section>
 
-  <section class="card">
-    <h2>Queue <span class="sp"></span><button class="small" id="btnClear">Clear finished</button></h2>
-    <div id="jobs"></div>
-    <div class="empty" id="jobsEmpty">Nothing queued.</div>
-  </section>
+  <aside id="side">
+    <div class="sidetabs"><button data-s="queue" class="on">Queue <span class="dim small" id="qCount"></span></button><button data-s="node">Node</button><span class="grow"></span><button class="small" id="sideHide" title="Hide this panel">›</button></div>
+    <div class="sidebody" id="sideQueue">
+      <div class="row" style="margin-bottom:8px"><button class="small" id="btnQPause" title="Hold queued encodes; a running job keeps going">Pause queue</button><span class="grow"></span><button class="small danger" id="btnStopAll" style="display:none">Stop all</button><button class="small" id="btnClear">Clear finished</button></div>
+      <div class="note qnote" id="qNote" style="display:none"></div>
+      <div id="jobs"></div>
+      <div class="empty" id="jobsEmpty">Nothing queued. Pick an input, then press <b>Add to queue</b>.</div>
+    </div>
+    <div class="sidebody" id="sideNode" style="display:none">
+      <div id="inspHead"></div>
+      <div id="inspFilter"></div>
+      <div id="inspModel">
+    <div class="stage model">
+      <h3>Upscale model</h3>
+      <div class="row">
+        <select id="modelSel" class="grow"></select>
+        <button id="modelRefresh" title="Rescan model folders">Rescan</button>
+        <button id="modelUpload">Upload .onnx</button>
+        <input type="file" id="modelFile" accept=".onnx" hidden>
+      </div>
+      <div class="row" style="margin-top:6px">
+        <button id="modelConvert" title="Convert a PyTorch checkpoint to ONNX (needs the conversion component from Settings)">Convert .pth…</button>
+        <button class="small danger" id="cvCancel" style="display:none">Cancel</button>
+        <input type="file" id="cvFile" accept=".pth,.pt,.ckpt,.safetensors" hidden>
+        <details class="grow"><summary class="small dim" style="cursor:pointer">Conversion options</summary>
+          <div class="row" style="margin-top:6px">
+            <label class="small"><input type="checkbox" id="cvFixed"> Fixed input size (for models that fail with dynamic shapes)</label>
+            <div class="field" style="width:90px"><label>Fixed size</label><input type="number" id="cvSize" value="64" min="8" step="8"></div>
+            <div class="field" style="width:90px"><label>ONNX opset</label><input type="number" id="cvOpset" value="17" min="11" max="21"></div>
+          </div>
+        </details>
+      </div>
+      <p class="note" id="cvStatus" style="display:none"></p>
+      <pre id="cvLog" style="display:none;max-height:120px;margin:4px 0 0;font-size:11px"></pre>
+      <p class="note" id="modelNote"></p>
+      <p class="note" id="backendDesc"></p>
+      <p class="note" id="modelInfo" style="margin-top:2px"></p>
+      <div class="grid" id="backendParams" style="margin-top:8px"></div>
+      <div class="grid" style="margin-top:12px">
+        <div class="field"><label>Tile size (0 = full frame)</label><input type="number" id="tile" min="0" step="16"></div>
+        <div class="field"><label>Tile overlap</label><input type="number" id="overlap" min="0" step="2"></div>
+        <div class="field"><label>Model I/O format</label><select id="ioFmt"><option>RGBS</option><option>RGBH</option></select></div>
+      </div>
+      <p class="note" id="tileNote"></p>
+    </div>
 
-  <section class="card">
-    <h2>Log <span class="dim small" id="logTitle"></span></h2>
-    <pre id="log"></pre>
-  </section>
-
-  <section class="card">
-    <h2>Generated script <span class="sp"></span><button class="small" id="btnCopy">Copy</button></h2>
-    <pre id="script"></pre>
-    <p class="note">Read-only. This exact script is what vspipe runs; copy it to use in VapourSynth Editor or vspipe by hand.</p>
-  </section>
+      </div>
+    </div>
+  </aside>
+  <button id="sideShow" title="Show the queue / node panel">‹</button>
 </div>
-</main>
+
+<div id="toasts"></div>
+<div id="addMenu"><input type="text" id="addQ" placeholder="Search filters…" spellcheck="false"><div id="addList"></div></div>
 
 <!-- file browser -->
 <div class="modal" id="fsModal"><div class="box">
@@ -245,13 +210,64 @@ pre#setupLog{margin:8px 0 0;max-height:200px;overflow:auto;background:#0b0d11;bo
     <div class="row" style="margin-bottom:8px"><input type="text" id="fsPath" class="grow" spellcheck="false"><button id="fsGo">Go</button></div>
     <div id="fsList"></div>
   </div>
-  <div class="foot"><span class="dim small" id="fsCount" style="margin-right:auto"></span><button class="primary" id="fsAdd">Add selected</button></div>
+  <div class="foot"><span class="dim small" id="fsCount" style="margin-right:auto"></span><button class="primary" id="fsAdd">Use selected</button></div>
+</div></div>
+
+<!-- model library -->
+<div class="modal" id="libModal"><div class="box" style="width:min(1180px,100%)">
+  <header><h1>Model library</h1><span class="dim small" id="libCount"></span><span class="grow"></span><button id="libClose">Close</button></header>
+  <div class="body" style="padding-bottom:6px">
+    <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px">
+      <input type="text" id="libQ" placeholder="Search name, tags, notes…" style="width:240px" spellcheck="false">
+      <select id="libSort" style="width:170px"><option value="name">Sort: name</option><option value="used">Sort: last used</option><option value="uses">Sort: most used</option><option value="size">Sort: size</option><option value="scale">Sort: scale</option></select>
+      <label class="check"><input type="checkbox" id="libFav"> Favourites only</label>
+      <span id="libTags" class="row" style="gap:4px;flex-wrap:wrap"></span>
+      <span class="grow"></span><button class="small" id="libRescan">Rescan folders</button>
+      <button class="small primary" id="libPreview" title="Render the selected models on the current frame and compare them in the preview">Preview selected</button>
+    </div>
+    <div style="max-height:62vh;overflow:auto;border:1px solid var(--line);border-radius:8px">
+      <table class="lib"><thead><tr><th></th><th></th><th>Model</th><th>Scale</th><th>Weights</th><th style="text-align:right">Size</th><th>Tags</th><th>Notes</th><th>Last used</th><th></th></tr></thead><tbody id="libBody"></tbody></table>
+    </div>
+    <p class="note">Tick models and press <b>Preview selected</b> for a quick A/B between them on the same frame (use the Diff view and the metrics in the preview toolbar to judge). Last used and use counts update when a preview or encode starts.</p>
+  </div>
 </div></div>
 
 <!-- settings -->
 <div class="modal" id="setModal"><div class="box">
   <header><h1>Settings</h1><div class="chips"></div><button id="setClose">Close</button></header>
-  <div class="body">
+  <div class="tabs"><button id="tabSet" class="on">Settings</button><button id="tabPl">Plugins &amp; filters</button></div>
+  <div class="body" id="panePl" style="display:none">
+    <div class="setup">
+      <h3 style="margin-top:12px">Recommended for the built-in filters</h3>
+      <p class="note" id="plIntro" style="margin-top:2px"></p>
+      <div id="pluginList"></div>
+      <div class="row" style="margin-top:10px">
+        <button class="primary" id="plMissing">Install missing</button>
+        <button id="plSel">Install / update selected</button>
+        <button class="danger" id="plCancel" style="display:none">Cancel</button>
+        <span class="dim small" id="plProg"></span>
+      </div>
+      <div class="bar" id="plBar" style="display:none"><i></i></div>
+      <h3 style="margin-top:18px">Find more on PyPI</h3>
+      <p class="note" style="margin-top:2px">Searches package <em>names</em> (PyPI has no keyword search), by default only VapourSynth-related ones; leave the box empty to browse every <code>vapoursynth-*</code> package. <em>Install</em> runs <code>pip install</code> in the portable Python and only uses prebuilt Windows wheels.</p>
+      <div class="row" style="margin-top:8px">
+        <input type="text" id="plQ" class="grow" spellcheck="false" placeholder="e.g. knlm, rife, jetpack, vsdenoise">
+        <button class="primary" id="plSearch">Search</button>
+      </div>
+      <div class="row" style="margin-top:6px;gap:14px;flex-wrap:wrap">
+        <label class="small dim"><input type="checkbox" id="plAll"> Search all of PyPI (not just VapourSynth-related names)</label>
+      </div>
+      <details style="margin-top:4px"><summary>Another package index (e.g. a hosted wheel index)</summary>
+        <div class="field" style="margin-top:6px"><label>Extra index URL (PEP 503 "simple" layout; searched together with PyPI and used when installing from it)</label><input type="text" id="plIndex" spellcheck="false" placeholder="https://..."></div>
+      </details>
+      <p class="note" id="plState"></p>
+      <div id="plResults"></div>
+      <div class="row" style="margin-top:6px"><button class="small" id="plMore" style="display:none">Show more</button></div>
+      <div id="plCustom" style="margin-top:10px"></div>
+      <pre id="plLog" style="display:none"></pre>
+    </div>
+  </div>
+  <div class="body" id="paneSet">
     <div class="setup" id="setupBox">
       <h3 style="margin-top:4px">Components</h3>
       <p class="note" id="setupIntro" style="margin-top:2px"></p>
@@ -271,530 +287,43 @@ pre#setupLog{margin:8px 0 0;max-height:200px;overflow:auto;background:#0b0d11;bo
       <div class="field"><label>ffmpeg (name or full path)</label><input type="text" id="sFfmpeg" spellcheck="false"></div>
     </div>
     <div class="field" style="margin-top:10px"><label>Model folders (one per line, scanned recursively for .onnx)</label><textarea id="sModels" rows="3" spellcheck="false"></textarea></div>
-    <div class="field" style="margin-top:10px"><label>Extra PATH entries (one per line) &mdash; e.g. folders holding the HIP / MIGraphX DLLs and migraphx-driver</label><textarea id="sPath" rows="3" spellcheck="false"></textarea></div>
+    <div class="field" style="margin-top:10px"><label>Extra PATH entries (one per line) &mdash; e.g. folders holding extra runtime DLLs the backends need</label><textarea id="sPath" rows="3" spellcheck="false"></textarea></div>
     <div class="field" style="margin-top:10px"><label>Extra environment variables (KEY=VALUE per line) &mdash; e.g. ROCM_PATH, HSA_OVERRIDE_GFX_VERSION</label><textarea id="sEnv" rows="3" spellcheck="false"></textarea></div>
-    <div class="field" style="margin-top:10px"><label>Output name suffix</label><input type="text" id="sSuffix" spellcheck="false"></div>
+    <div class="field" style="margin-top:10px"><label>Output name suffix <span class="dim small">(files are named &lt;name&gt;_&lt;model name&gt;; text here goes before the model name, or put {model} in it to place the name yourself)</span></label><input type="text" id="sSuffix" spellcheck="false"></div>
+    <div class="field" style="margin-top:10px"><label>Default preview comparison <span class="dim small">(you can also switch it in the preview toolbar)</span></label>
+      <select id="sCompare"><option value="slider">Slider (drag a divider between A and B)</option><option value="click">A/B click (click the image to flip between A and B)</option><option value="side">Side by side</option><option value="zoom">Zoom sync (shared zoom and pan)</option></select></div>
+    <div class="field" style="margin-top:14px"><label>Backup &amp; support</label>
+      <div class="row" style="gap:6px;flex-wrap:wrap"><button class="small" id="sExport" title="Settings, presets, model notes and measured speeds as one file">Export settings…</button>
+        <button class="small" id="sImport">Import settings…</button><input type="file" id="sImportFile" accept=".json,application/json" style="display:none">
+        <button class="small" id="sDiag" title="Zip with versions, GPU info, settings, console and the latest job logs and scripts">Download diagnostics…</button></div>
+      <span class="dim small">The diagnostics zip contains file paths from your settings and logs; check it before posting it publicly.</span></div>
     <div id="sProbe" style="margin-top:12px"></div>
   </div>
   <div class="foot"><button id="sProbeBtn">Re-detect</button><button class="primary" id="sSave">Save &amp; re-detect</button></div>
 </div></div>
 
-<script>
-"use strict";
-const $ = (s, r = document) => r.querySelector(s);
-function el(tag, attrs = {}, ...kids) {
-  const e = document.createElement(tag);
-  for (const [k, v] of Object.entries(attrs)) {
-    if (k === "class") e.className = v;
-    else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
-    else if (v !== false && v != null) e.setAttribute(k, v);
-  }
-  for (const k of kids.flat()) { if (k == null || k === false) continue; e.append(k.nodeType ? k : document.createTextNode(String(k))); }
-  return e;
-}
-async function api(path, opts = {}) {
-  const o = { headers: { "Content-Type": "application/json" }, ...opts };
-  if (o.body && typeof o.body !== "string" && !(o.body instanceof FormData)) o.body = JSON.stringify(o.body);
-  if (o.body instanceof FormData) delete o.headers;
-  const r = await fetch(path, o);
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.error || r.statusText);
-  return j;
-}
-function fillSelect(sel, options, value) {
-  sel.replaceChildren(...options.map(o => typeof o === "object" ? el("option", { value: o.value }, o.label) : el("option", { value: o }, o)));
-  if (value !== undefined) sel.value = value;
-}
-
-let S = null;        // server state
-let cfg = null;      // current config
-let uid = 1;
-let jobs = [];
-let selJob = null;
-let pendingPreview = null;
-let saveT = null, scriptT = null;
-
-/* ------------------------------------------------------------------ persistence */
-function persist() {
-  clearTimeout(saveT);
-  saveT = setTimeout(() => {
-    try { localStorage.setItem("vsu.cfg", JSON.stringify({ cfg, inputs: $("#inputs").value, frame: $("#pvFrame").value })); } catch {}
-  }, 300);
-  clearTimeout(scriptT);
-  scriptT = setTimeout(refreshScript, 350);
-}
-function changed() { persist(); }
-
-async function refreshScript() {
-  try {
-    const first = $("#inputs").value.split("\n").map(s => s.trim()).filter(Boolean)[0];
-    const r = await api("/api/script", { method: "POST", body: { config: cfg, input: first } });
-    $("#script").textContent = r.script;
-  } catch (e) { $("#script").textContent = "# " + e.message; }
-}
-
-/* ------------------------------------------------------------------ helpers */
-function envHas(plugin) { return S.env && S.env.ok ? (S.env.plugins || []).includes(plugin) : null; }
-function filterWarn(spec) {
-  if (!S.env || !S.env.ok) return null;
-  if (spec.plugin && !envHas(spec.plugin)) return `plugin "${spec.plugin}" not found`;
-  if (spec.pymod && !(S.env.pymods || {})[spec.pymod]) return `python module "${spec.pymod}" not found`;
-  return null;
-}
-function backendAvail(b) {
-  if (!S.env || !S.env.ok) return null;
-  return envHas(b.plugin) && (S.env.backends || []).includes(b.cls);
-}
-function backendWhy(b) {   // which half of the check failed, plus the loader's own error if there is one
-  const e = S.env || {}, why = [];
-  if (!envHas(b.plugin)) {
-    const errs = Object.entries(e.plugin_errors || {}).filter(([n]) => n.toLowerCase().includes(b.plugin));
-    why.push(`the "${b.plugin}" plugin is not loaded in VapourSynth` + (errs.length ? ": " + errs.map(([n, m]) => `${n} failed to load (${m})`).join("; ")
-      : (e.plugin_files && e.plugin_files.length ? " (no load error was reported; DLLs in plugin folder: " + e.plugin_files.join(", ") + ")" : "")));
-  }
-  if (!(e.backends || []).includes(b.cls)) why.push(e.vsmlrt_error ? `vsmlrt.py could not be imported: ${e.vsmlrt_error}` : `the installed vsmlrt.py has no Backend.${b.cls}` + (e.vsmlrt_path ? ` (${e.vsmlrt_path})` : ""));
-  return why.join(" — and ");
-}
-const fmtT = s => { s = Math.max(0, Math.round(s)); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60); return (h ? h + "h " : "") + (h || m ? m + "m " : "") + (s % 60) + "s"; };
-
-/* ------------------------------------------------------------------ param inputs */
-function paramInput(p, val, onChange) {
-  if (p.type === "bool") { const i = el("input", { type: "checkbox" }); i.checked = !!val; i.onchange = () => onChange(i.checked); return i; }
-  if (p.type === "select") { const s = el("select"); fillSelect(s, p.options, val); s.onchange = () => onChange(s.value); return s; }
-  if (p.type === "code") { const t = el("textarea", { rows: 6, spellcheck: "false" }); t.value = val ?? ""; t.oninput = () => onChange(t.value); return t; }
-  if (p.type === "int" || p.type === "float") {
-    const i = el("input", { type: "number", step: p.step ?? (p.type === "int" ? 1 : 0.1) });
-    if (p.min != null) i.min = p.min; if (p.max != null) i.max = p.max;
-    i.value = val; i.oninput = () => { if (i.value !== "") onChange(p.type === "int" ? parseInt(i.value, 10) : parseFloat(i.value)); };
-    return i;
-  }
-  const i = el("input", { type: "text" }); i.value = val ?? ""; i.oninput = () => onChange(i.value); return i;
-}
-function paramField(p, val, onChange) {
-  const inp = paramInput(p, val, onChange);
-  if (p.type === "bool") return el("div", { class: "field check" }, inp, el("label", {}, p.label));
-  return el("div", { class: "field", style: p.type === "code" ? "grid-column:1/-1" : null }, el("label", {}, p.label), inp);
-}
-
-/* ------------------------------------------------------------------ filter chains */
-function defaultParams(spec) { const o = {}; spec.params.forEach(p => o[p.key] = p.default); return o; }
-function renderChain(stage) {
-  const box = $("#chain-" + stage); box.replaceChildren();
-  const list = cfg[stage];
-  if (!list.length) box.append(el("div", { class: "empty" }, "No filters."));
-  list.forEach((it, idx) => {
-    const spec = S.filters[it.id];
-    if (!spec) return;
-    it._uid ??= uid++;
-    const warn = filterWarn(spec);
-    const body = el("div", { class: "fbody", style: it._open ? "" : "display:none" },
-      spec.desc ? el("p", { class: "note", style: "margin:6px 0 8px" }, spec.desc) : null,
-      el("div", { class: "grid" }, spec.params.map(p => paramField(p, it.params[p.key] ?? p.default, v => { it.params[p.key] = v; changed(); }))));
-    const en = el("input", { type: "checkbox" }); en.checked = it.enabled !== false;
-    en.onchange = () => { it.enabled = en.checked; renderChain(stage); changed(); };
-    const move = d => () => { const j = idx + d; if (j < 0 || j >= list.length) return; [list[idx], list[j]] = [list[j], list[idx]]; renderChain(stage); changed(); };
-    box.append(el("div", { class: "fcard" + (it.enabled === false ? " off" : "") },
-      el("div", { class: "fhead" }, en,
-        el("span", { class: "name", onclick: () => { it._open = !it._open; renderChain(stage); } }, spec.name),
-        warn ? el("span", { class: "badge", title: warn + (S.install && S.install.supported ? " - click to open Setup" : ""), style: S.install && S.install.supported ? "cursor:pointer" : "",
-          onclick: () => { if (S.install && S.install.supported) openSettings(); } }, "missing") : null,
-        el("button", { class: "small", onclick: move(-1), title: "Move up" }, "↑"),
-        el("button", { class: "small", onclick: move(1), title: "Move down" }, "↓"),
-        el("button", { class: "small danger", onclick: () => { list.splice(idx, 1); renderChain(stage); changed(); }, title: "Remove" }, "✕")),
-      body));
-  });
-}
-function setupAdders() {
-  for (const stage of ["pre", "post"]) {
-    const opts = Object.entries(S.filters).map(([id, f]) => ({ value: id, label: f.name + (f.custom ? " (custom)" : "") }));
-    fillSelect($("#add-" + stage), opts);
-    $("#addbtn-" + stage).onclick = () => {
-      const id = $("#add-" + stage).value, spec = S.filters[id];
-      cfg[stage].push({ id, enabled: true, params: defaultParams(spec), _open: true });
-      renderChain(stage); changed();
-    };
-  }
-}
-
-/* ------------------------------------------------------------------ model + backend */
-function renderModels() {
-  const opts = [{ value: "", label: S.models.length ? "— select a model —" : "— no .onnx models found (see Settings / Upload) —" },
-    ...S.models.map(m => ({ value: m.path, label: `${m.rel}  (${m.size_mb} MB${m.scale_hint ? ", ~" + m.scale_hint + "x" : ""})` }))];
-  fillSelect($("#modelSel"), opts, cfg.model.path);
-  if (cfg.model.path && !S.models.some(m => m.path === cfg.model.path)) {
-    // model path from a saved preset that isn't in the scanned folders: keep it selectable
-    $("#modelSel").append(el("option", { value: cfg.model.path }, cfg.model.path));
-    $("#modelSel").value = cfg.model.path;
-  }
-  updateModelNote();
-}
-function updateModelNote() {
-  const m = S.models.find(x => x.path === cfg.model.path);
-  let t = m ? (m.scale_hint ? `Looks like a ${m.scale_hint}x model (guessed from the file name).` : "") :
-    "Put .onnx models (e.g. ESRGAN / Compact / SPAN / AnimeJaNai exports) in the models folder, or upload one.";
-  const bad = m && cfg.model.backend === "ncnn" && (m.ncnn_unsupported || []).length;
-  if (bad) t += ` The NCNN backend cannot convert this model (it uses ${m.ncnn_unsupported.join(", ")} ops, typical of dynamic-shape transformer exports). Use DirectML (or MIGraphX) instead.`;
-  $("#modelNote").className = "note" + (bad ? " warn" : "");
-  $("#modelNote").textContent = t;
-}
-function renderBackends() {
-  const seg = $("#backendSeg"); seg.replaceChildren();
-  S.backends.forEach(b => {
-    const av = backendAvail(b);
-    seg.append(el("button", { class: cfg.model.backend === b.id ? "on" : "", title: `${b.vendor} — ${b.desc}`, onclick: () => { cfg.model.backend = b.id; renderBackends(); changed(); } },
-      el("span", { class: "dot " + (av === true ? "ok" : av === false ? "bad" : "") }), b.name));
-  });
-  const b = S.backends.find(x => x.id === cfg.model.backend) || S.backends[0];
-  const av = backendAvail(b);
-  $("#backendDesc").className = "note" + (av === false ? " warn" : "");
-  $("#backendDesc").textContent = b.desc + (av === false ? `  — not detected: ${backendWhy(b)}.` : "");
-  updateModelNote();
-  const box = $("#backendParams"); box.replaceChildren();
-  cfg.model.backend_params ??= {};
-  const bp = cfg.model.backend_params[b.id] ??= {};
-  b.params.filter(p => !p.hidden).forEach(p => box.append(paramField(p, bp[p.key] ?? p.default, v => { bp[p.key] = v; changed(); })));
-  updateTileNote();
-}
-function updateTileNote() {
-  const b = S.backends.find(x => x.id === cfg.model.backend);
-  const n = $("#tileNote");
-  if (b?.needs_tile && !(cfg.model.tile > 0)) { n.className = "note warn"; n.textContent = "MIGraphX compiles for one fixed input shape. Full-frame input means a big compile and lots of VRAM on 8 GB; use a tile (e.g. 256–512)."; }
-  else if (cfg.model.tile > 0 && cfg.model.overlap * 2 >= cfg.model.tile) { n.className = "note warn"; n.textContent = "Overlap is too large for this tile size."; }
-  else { n.className = "note"; n.textContent = cfg.model.tile > 0 ? "Smaller tiles use less VRAM but cost speed (more overlap work). Each new tile size triggers a fresh MIGraphX compile." : ""; }
-}
-
-/* ------------------------------------------------------------------ simple bound controls */
-function bind(id, get, set, evt = "input") {
-  const e = $(id); e.value = get();
-  e.addEventListener(evt, () => { set(e); updateTileNote(); changed(); });
-}
-const num = e => e.value === "" ? 0 : Number(e.value);
-function bindAll() {
-  fillSelect($("#srcPlugin"), S.sources.map(s => ({ value: s.id, label: s.name })));
-  fillSelect($("#srcMatrix"), S.matrices.map(s => ({ value: s.id, label: s.name })));
-  fillSelect($("#rsKernel"), ["Spline36", "Lanczos", "Bicubic", "Spline16", "Spline64", "Bilinear", "Point"]);
-  fillSelect($("#codec"), S.codecs.map(c => ({ value: c.id, label: c.name })));
-  bind("#srcPlugin", () => cfg.source.plugin, e => cfg.source.plugin = e.value, "change");
-  bind("#srcMatrix", () => cfg.source.matrix, e => cfg.source.matrix = e.value, "change");
-  bind("#threads", () => cfg.threads, e => cfg.threads = num(e));
-  bind("#tile", () => cfg.model.tile, e => cfg.model.tile = num(e));
-  bind("#overlap", () => cfg.model.overlap, e => cfg.model.overlap = num(e));
-  bind("#ioFmt", () => cfg.model.io_format, e => cfg.model.io_format = e.value, "change");
-  bind("#rsMode", () => cfg.output.resize_mode, e => { cfg.output.resize_mode = e.value; syncOutput(); }, "change");
-  bind("#rsHeight", () => cfg.output.height, e => cfg.output.height = num(e));
-  bind("#rsScale", () => cfg.output.scale, e => cfg.output.scale = num(e));
-  bind("#rsKernel", () => cfg.output.kernel, e => cfg.output.kernel = e.value, "change");
-  bind("#container", () => cfg.encode.container, e => cfg.encode.container = e.value, "change");
-  bind("#codec", () => cfg.encode.codec, e => { cfg.encode.codec = e.value; const c = S.codecs.find(x => x.id === e.value); cfg.encode.quality = c.q_default; cfg.encode.preset = c.preset_default; syncCodec(); }, "change");
-  bind("#quality", () => cfg.encode.quality, e => cfg.encode.quality = num(e));
-  bind("#preset", () => cfg.encode.preset, e => cfg.encode.preset = e.value, "change");
-  bind("#bits", () => cfg.output.bits, e => cfg.output.bits = Number(e.value), "change");
-  bind("#audio", () => cfg.encode.audio, e => cfg.encode.audio = e.value, "change");
-  bind("#abr", () => cfg.encode.audio_bitrate, e => cfg.encode.audio_bitrate = num(e));
-  bind("#subs", () => cfg.encode.subs, e => cfg.encode.subs = e.value, "change");
-  bind("#extra", () => cfg.encode.extra, e => cfg.encode.extra = e.value);
-  $("#outDir").value = S.settings.output_dir || "";
-  $("#outDir").onchange = async () => { await api("/api/settings", { method: "POST", body: { output_dir: $("#outDir").value } }); S.settings.output_dir = $("#outDir").value; };
-  $("#inputs").addEventListener("input", changed);
-  $("#pvFrame").addEventListener("input", changed);
-  syncOutput(); syncCodec();
-}
-function syncOutput() {
-  $("#fHeight").style.display = cfg.output.resize_mode === "height" ? "" : "none";
-  $("#fScale").style.display = cfg.output.resize_mode === "scale" ? "" : "none";
-}
-function syncCodec() {
-  const c = S.codecs.find(x => x.id === cfg.encode.codec) || S.codecs[0];
-  $("#qLabel").textContent = c.q_label;
-  $("#quality").min = c.q_min; $("#quality").max = c.q_max; $("#quality").value = cfg.encode.quality;
-  $("#quality").disabled = !!c.lossless;
-  const conts = c.containers || ["mkv", "mp4"];
-  fillSelect($("#container"), conts, conts.includes(cfg.encode.container) ? cfg.encode.container : conts[0]);
-  cfg.encode.container = $("#container").value;
-  const note = $("#codecNote"); note.textContent = c.note || ""; note.style.display = c.note ? "" : "none";
-  fillSelect($("#preset"), c.presets, c.presets.includes(cfg.encode.preset) ? cfg.encode.preset : c.preset_default);
-  cfg.encode.preset = $("#preset").value;
-  fillSelect($("#bits"), c.bits.map(b => ({ value: String(b), label: b + "-bit" })), String(c.bits.includes(cfg.output.bits) ? cfg.output.bits : c.bits[c.bits.length - 1]));
-  cfg.output.bits = Number($("#bits").value);
-}
-function loadConfigIntoUI() {
-  bindAllValues();
-  renderChain("pre"); renderChain("post"); renderModels(); renderBackends(); syncOutput(); syncCodec();
-}
-function bindAllValues() {
-  const set = (id, v) => { $(id).value = v; };
-  set("#srcPlugin", cfg.source.plugin); set("#srcMatrix", cfg.source.matrix); set("#threads", cfg.threads);
-  set("#tile", cfg.model.tile); set("#overlap", cfg.model.overlap); set("#ioFmt", cfg.model.io_format);
-  set("#rsMode", cfg.output.resize_mode); set("#rsHeight", cfg.output.height); set("#rsScale", cfg.output.scale); set("#rsKernel", cfg.output.kernel);
-  set("#container", cfg.encode.container); set("#codec", cfg.encode.codec); set("#quality", cfg.encode.quality);
-  set("#audio", cfg.encode.audio); set("#abr", cfg.encode.audio_bitrate); set("#subs", cfg.encode.subs); set("#extra", cfg.encode.extra);
-}
-
-/* ------------------------------------------------------------------ presets */
-function renderPresets() {
-  const names = Object.keys(S.presets).sort();
-  fillSelect($("#presetSel"), names.length ? names : ["(none saved)"]);
-}
-function cleanCfg() { return JSON.parse(JSON.stringify(cfg, (k, v) => k.startsWith("_") ? undefined : v)); }
-function mergeDeep(base, over) {
-  const out = JSON.parse(JSON.stringify(base));
-  for (const [k, v] of Object.entries(over || {})) out[k] = (v && typeof v === "object" && !Array.isArray(v) && typeof out[k] === "object") ? mergeDeep(out[k], v) : v;
-  return out;
-}
-
-/* ------------------------------------------------------------------ jobs */
-function inputsList() { return $("#inputs").value.split("\n").map(s => s.trim().replace(/^"|"$/g, "")).filter(Boolean); }
-async function submit(kind, extra = {}) {
-  const inputs = inputsList();
-  try { return (await api("/api/jobs", { method: "POST", body: { kind, config: cleanCfg(), inputs, ...extra } })).ids; }
-  catch (e) { alert(e.message); return null; }
-}
-async function poll() {
-  try { jobs = await api("/api/jobs"); } catch { jobs = []; }
-  renderJobs(); renderBench(); checkPreview();
-  if (selJob) { try { const j = await api("/api/jobs/" + selJob + "?tail=400"); const L = $("#log"); const stick = L.scrollTop + L.clientHeight >= L.scrollHeight - 30; L.textContent = j.log.join("\n"); if (stick) L.scrollTop = L.scrollHeight; $("#logTitle").textContent = "— " + j.name + " (" + j.kind + ")"; } catch {} }
-  setTimeout(poll, jobs.some(j => j.status === "running" || j.status === "queued") ? 1000 : 2500);
-}
-function renderJobs() {
-  const box = $("#jobs"); box.replaceChildren();
-  const list = jobs.filter(j => j.kind === "encode").slice().reverse();
-  $("#jobsEmpty").style.display = list.length ? "none" : "";
-  list.forEach(j => {
-    const p = j.progress, pct = p.total ? Math.min(100, p.frame / p.total * 100) : 0;
-    const meta = [];
-    if (j.status === "running" || j.status === "queued") { if (p.total) meta.push(`${p.frame}/${p.total} frames`); if (p.fps) meta.push(p.fps.toFixed(2) + " fps"); if (j.eta) meta.push("ETA " + fmtT(j.eta)); if (j.status === "running" && !p.total) meta.push("starting (model compile / indexing)…"); }
-    if (j.status === "done") meta.push(`${j.result.out_size || ""} in ${fmtT(j.result.seconds || 0)}`);
-    if (j.status === "failed") meta.push(j.error || "failed");
-    box.append(el("div", { class: "job" + (selJob === j.id ? " sel" : "") },
-      el("div", { class: "t" },
-        el("span", { class: "n", title: j.input }, j.name),
-        el("span", { class: "dim small" }, `${j.model || "?"} · ${j.backend}`),
-        el("span", { class: "st " + j.status }, j.status),
-        el("button", { class: "small", onclick: () => { selJob = j.id; poll_now(); } }, "Log"),
-        (j.status === "running" || j.status === "queued") ? el("button", { class: "small danger", onclick: () => api("/api/jobs/" + j.id + "/cancel", { method: "POST" }).then(poll_now) }, "Cancel") : null),
-      el("div", { class: "bar" + (j.status === "done" ? " done" : "") }, el("i", { style: `width:${j.status === "done" ? 100 : pct}%` })),
-      el("div", { class: "dim small" }, meta.join("  ·  ") || " "),
-      j.output && j.status === "done" ? el("div", { class: "dim small", style: "word-break:break-all" }, j.output) : null));
-  });
-}
-let pollTimer = null;
-function poll_now() { clearTimeout(pollTimer); api("/api/jobs").then(j => { jobs = j; renderJobs(); }); }
-
-function renderBench() {
-  const rows = jobs.filter(j => j.kind === "bench" && (j.status === "done" || j.status === "running" || j.status === "queued" || j.status === "failed")).reverse();
-  const t = $("#bnTable"); t.replaceChildren();
-  if (!rows.length) return;
-  t.append(el("table", {}, el("thead", {}, el("tr", {}, ["Model", "Backend", "Output", "Init", "Speed"].map(h => el("th", {}, h)))),
-    el("tbody", {}, rows.map(j => el("tr", {},
-      el("td", {}, j.model || "?"), el("td", {}, j.backend),
-      el("td", {}, j.result.out_size || "–"),
-      el("td", {}, j.result.init_seconds != null ? fmtT(j.result.init_seconds) : "–"),
-      el("td", {}, j.status === "done" ? (j.result.fps ? j.result.fps.toFixed(2) + " fps" : "–") : j.status === "failed" ? "failed" : (j.progress.fps ? j.progress.fps.toFixed(1) + " fps…" : j.status)))))));
-}
-
-/* ------------------------------------------------------------------ preview */
-async function startPreview() {
-  const ids = await submit("preview", { frame: Number($("#pvFrame").value || 0) });
-  if (!ids) return;
-  pendingPreview = ids[0]; selJob = ids[0];
-  $("#pvStatus").textContent = "Rendering… (first MIGraphX run compiles the model)";
-  $("#btnPreview").disabled = true;
-  poll_now();
-}
-function checkPreview() {
-  if (!pendingPreview) return;
-  const j = jobs.find(x => x.id === pendingPreview);
-  if (!j) { pendingPreview = null; $("#btnPreview").disabled = false; return; }
-  if (j.status === "done") { showCompare(j); pendingPreview = null; $("#btnPreview").disabled = false; $("#pvStatus").textContent = `Done in ${fmtT(j.result.init_seconds || 0)}`; }
-  else if (j.status === "failed" || j.status === "cancelled") { pendingPreview = null; $("#btnPreview").disabled = false; $("#pvStatus").textContent = j.status === "failed" ? "Failed — see log below." : "Cancelled."; }
-  else $("#pvStatus").textContent = j.status === "queued" ? "Waiting for current job…" : "Rendering… (first MIGraphX run compiles the model)";
-}
-function showCompare(j) {
-  const t = Date.now();
-  const top = el("img", { src: j.result.src_img + "?t=" + t, alt: "source" });
-  const wrap = el("div", { class: "top", style: "clip-path:inset(0 50% 0 0)" }, top);
-  const base = el("img", { src: j.result.out_img + "?t=" + t, alt: "upscaled" });
-  const rng = el("input", { type: "range", min: 0, max: 100, value: 50, style: "width:100%;margin-top:8px" });
-  rng.oninput = () => wrap.style.clipPath = `inset(0 ${100 - rng.value}% 0 0)`;
-  const box = $("#pvBox"); box.replaceChildren(
-    el("div", { class: "cmp" }, base, wrap, el("span", { class: "tag", style: "left:6px" }, `source ${j.result.src_size}`), el("span", { class: "tag", style: "right:6px" }, `upscaled ${j.result.out_size}`)),
-    rng, el("div", { class: "dim small" }, "Drag the slider to compare. Source is stretched to the upscaled size for display."));
-}
-
-/* ------------------------------------------------------------------ file browser */
-const fsSel = new Set();
-async function fsLoad(path) {
-  try {
-    const r = await api("/api/fs?path=" + encodeURIComponent(path || ""));
-    $("#fsPath").value = r.path || "";
-    const list = $("#fsList"); list.replaceChildren();
-    if (r.parent !== null && r.parent !== undefined) list.append(el("div", { class: "fsitem", onclick: () => fsLoad(r.parent) }, "↩ ..", ""));
-    r.entries.forEach(e => {
-      if (e.dir) list.append(el("div", { class: "fsitem", onclick: () => fsLoad(e.path) }, "📁 " + e.name));
-      else {
-        const cb = el("input", { type: "checkbox" }); cb.checked = fsSel.has(e.path);
-        cb.onchange = () => { cb.checked ? fsSel.add(e.path) : fsSel.delete(e.path); $("#fsCount").textContent = fsSel.size + " selected"; };
-        list.append(el("label", { class: "fsitem" }, cb, e.name, el("span", { class: "sz" }, e.size_mb + " MB")));
-      }
-    });
-    if (!r.entries.length) list.append(el("div", { class: "empty" }, "No video files here."));
-  } catch (e) { $("#fsList").textContent = e.message; }
-}
-$("#btnBrowse").onclick = () => { fsSel.clear(); $("#fsCount").textContent = ""; $("#fsModal").classList.add("on"); const first = inputsList()[0]; fsLoad(first ? first.replace(/[\\/][^\\/]*$/, "") : ""); };
-$("#fsClose").onclick = () => $("#fsModal").classList.remove("on");
-$("#fsGo").onclick = () => fsLoad($("#fsPath").value);
-$("#fsPath").onkeydown = e => { if (e.key === "Enter") fsLoad($("#fsPath").value); };
-$("#fsAdd").onclick = () => { const cur = inputsList(); [...fsSel].forEach(p => { if (!cur.includes(p)) cur.push(p); }); $("#inputs").value = cur.join("\n"); $("#fsModal").classList.remove("on"); changed(); };
-
-/* ------------------------------------------------------------------ settings + env */
-function renderChips() {
-  const c = $("#chips"); c.replaceChildren();
-  const e = S.env || {};
-  const chip = (txt, ok) => c.append(el("span", { class: "chip" + (ok === true ? " ok" : ok === false ? " bad" : "") }, txt));
-  chip("vspipe " + (e.vspipe ? "✓" : "missing"), !!e.vspipe);
-  chip("ffmpeg " + (e.ffmpeg ? "✓" : "missing"), !!e.ffmpeg);
-  if (e.ok) {
-    chip((e.vs_version || "VapourSynth").replace("VapourSynth Video Processing Library", "VapourSynth"), true);
-    chip("vsmlrt " + ((e.pymods || {}).vsmlrt ? "✓" : "missing"), !!(e.pymods || {}).vsmlrt);
-    ["migx", "ort", "ncnn", "bs"].forEach(p => chip(p, envHas(p)));
-    chip("bm3d", envHas("bm3d"));
-    chip("bm3dvk2", envHas("bm3dvk2"));
-    chip("temporalfix", !!(e.pymods || {}).vs_temporalfix);
-  }
-  const b = $("#banner");
-  const errs = e.errors || [];
-  b.classList.toggle("on", errs.length > 0);
-  b.replaceChildren(errs.join("  "), ...(S.install && S.install.supported && errs.length ? [" ", el("button", { class: "small", onclick: openSettings }, "Set up missing components…")] : []));
-}
-function renderProbe() {
-  const e = S.env || {}, box = $("#sProbe"); box.replaceChildren();
-  const rows = [["vspipe", e.vspipe || "not found"], ["ffmpeg", e.ffmpeg || "not found"], ["vsmlrt.py", e.vsmlrt_path || (e.vsmlrt_error || "not importable")],
-    ["vsmlrt backends", (e.backends || []).join(", ") || "none"],
-    ["Plugin folder", (e.plugin_dir || "–") + (e.plugin_files && e.plugin_files.length ? "  (" + e.plugin_files.join(", ") + ")" : "")],
-    ["Plugin load errors", Object.entries(e.plugin_errors || {}).map(([n, m]) => n + ": " + m).join("\n") || "none"], ["migraphx-driver on PATH", e.migraphx_driver || "not on PATH (vs-mlrt may locate its own copy)"],
-    ["Plugins", (e.plugins || []).join(", ") || "–"]];
-  box.append(el("table", {}, el("tbody", {}, rows.map(r => el("tr", {}, el("th", { style: "white-space:nowrap" }, r[0]), el("td", { style: "word-break:break-all;white-space:pre-wrap" }, r[1]))))));
-  (e.errors || []).forEach(x => box.append(el("p", { class: "note bad" }, x)));
-}
-function openSettings() {
-  const s = S.settings;
-  $("#sVspipe").value = s.vspipe; $("#sFfmpeg").value = s.ffmpeg; $("#sModels").value = s.models_dirs.join("\n");
-  $("#sPath").value = s.extra_path; $("#sEnv").value = s.extra_env; $("#sSuffix").value = s.output_suffix;
-  renderProbe(); $("#setModal").classList.add("on");
-  openSetup();
-}
-$("#btnSettings").onclick = openSettings;
-$("#setClose").onclick = () => $("#setModal").classList.remove("on");
-async function applyEnv(r) { S.settings = r.settings ?? S.settings; S.env = r.env ?? r; if (r.models) S.models = r.models; renderChips(); renderProbe(); renderModels(); renderBackends(); renderChain("pre"); renderChain("post"); }
-$("#sSave").onclick = async () => {
-  const body = { vspipe: $("#sVspipe").value.trim(), ffmpeg: $("#sFfmpeg").value.trim(), models_dirs: $("#sModels").value, extra_path: $("#sPath").value, extra_env: $("#sEnv").value, output_suffix: $("#sSuffix").value };
-  $("#sProbe").textContent = "Detecting…"; await applyEnv(await api("/api/settings", { method: "POST", body }));
-};
-$("#sProbeBtn").onclick = async () => { $("#sProbe").textContent = "Detecting…"; await applyEnv({ env: await api("/api/probe", { method: "POST" }) }); };
-
-/* ------------------------------------------------------------------ component setup */
-let setupChecked = null, setupTimer = null, setupWasRunning = false;
-const fmtMB = n => (n / 1048576).toFixed(n > 1e8 ? 0 : 1) + " MB";
-async function openSetup() {
-  try { S.install = await api("/api/install/status"); } catch { return; }
-  setupChecked = new Set(S.install.components.filter(c => !c.present && c.available !== false).map(c => c.id));
-  renderSetup();
-  if (S.install.running) pollSetup();
-}
-function renderSetup() {
-  const st = S.install; if (!st) return;
-  const intro = $("#setupIntro"), list = $("#setupList"); list.replaceChildren();
-  if (!st.supported) {
-    intro.textContent = "Automatic setup is only available on Windows. Install VapourSynth, ffmpeg and vs-mlrt yourself and set the paths below.";
-    $("#setupMissing").disabled = $("#setupSel").disabled = true;
-  } else {
-    intro.textContent = "Downloads go to " + st.tools_dir + " and nothing is installed system-wide. Plugins are installed into the portable VapourSynth it sets up.";
-  }
-  st.components.forEach(c => {
-    const na = c.available === false;      // not installable on this OS (e.g. a Linux-only wheel)
-    const cb = el("input", { type: "checkbox" }); cb.checked = !na && setupChecked.has(c.id); cb.disabled = na || st.running || !st.supported;
-    cb.onchange = () => { cb.checked ? setupChecked.add(c.id) : setupChecked.delete(c.id); };
-    const res = st.results[c.id];
-    const label = na && !c.installed ? "not available" : res ? (res === "ok" ? "installed just now" : res.startsWith("failed") ? "failed" : res) :
-      c.installed ? "installed" + (c.version ? " · " + c.version : "") : c.present ? "found (not from this UI)" : "missing";
-    const cls = na && !c.installed ? "" : res ? (res === "ok" ? "ok" : "bad") : c.present ? "ok" : "bad";
-    const busy = st.running && (st.current === c.id);
-    list.append(el("label", { class: "comp" }, cb,
-      el("div", { class: "meta" }, el("div", {}, c.name), el("div", { class: "d" }, c.desc), na ? el("div", { class: "d" }, "Not available here: " + c.unavailable + ".") : null,
-        res && res.startsWith("failed") ? el("div", { class: "note bad", style: "margin:2px 0 0" }, res.slice(8)) : null),
-      el("span", { class: "stat " + (busy ? "" : cls) }, busy ? "installing…" : label)));
-  });
-  const run = st.running;
-  $("#setupMissing").disabled = run || !st.supported || st.components.every(c => c.present || c.available === false);
-  $("#setupSel").disabled = run || !st.supported;
-  $("#setupCancel").style.display = run ? "" : "none";
-  const p = st.progress || {}, bar = $("#setupBar");
-  bar.style.display = run ? "" : "none";
-  bar.firstChild.style.width = p.total ? Math.min(100, p.done / p.total * 100) + "%" : (run ? "100%" : "0");
-  $("#setupProg").textContent = run ? (p.label || "working…") + (p.total ? ` — ${fmtMB(p.done)} / ${fmtMB(p.total)}` : "") : "";
-  const L = $("#setupLog"); L.style.display = st.log.length ? "" : "none";
-  const stick = L.scrollTop + L.clientHeight >= L.scrollHeight - 30;
-  L.textContent = st.log.join("\n"); if (stick) L.scrollTop = L.scrollHeight;
-}
-async function startSetup(ids) {
-  if (!ids.length) return alert("Nothing selected.");
-  try { await api("/api/install", { method: "POST", body: { components: ids } }); } catch (e) { return alert(e.message); }
-  pollSetup();
-}
-async function pollSetup() {
-  clearTimeout(setupTimer);
-  try { S.install = await api("/api/install/status"); } catch { setupTimer = setTimeout(pollSetup, 2000); return; }
-  renderSetup();
-  if (S.install.running) { setupWasRunning = true; setupTimer = setTimeout(pollSetup, 700); }
-  else if (setupWasRunning) {
-    setupWasRunning = false;
-    await applyEnv({ env: S.install.env });           // the server already re-probed after installing
-    setupChecked = new Set(S.install.components.filter(c => !c.present && c.available !== false).map(c => c.id));
-    renderSetup();
-  }
-}
-$("#setupMissing").onclick = () => startSetup(S.install.components.filter(c => !c.present && c.available !== false).map(c => c.id));
-$("#setupSel").onclick = () => startSetup([...setupChecked]);
-$("#setupCancel").onclick = () => api("/api/install/cancel", { method: "POST" });
-
-/* ------------------------------------------------------------------ wiring */
-$("#modelSel").onchange = () => { cfg.model.path = $("#modelSel").value; updateModelNote(); changed(); };
-$("#modelRefresh").onclick = async () => { S.models = await api("/api/models"); renderModels(); };
-$("#modelUpload").onclick = () => $("#modelFile").click();
-$("#modelFile").onchange = async () => {
-  const f = $("#modelFile").files[0]; if (!f) return;
-  const fd = new FormData(); fd.append("file", f);
-  try { const r = await api("/api/models/upload", { method: "POST", body: fd }); S.models = r.models; cfg.model.path = r.saved; renderModels(); changed(); } catch (e) { alert(e.message); }
-  $("#modelFile").value = "";
-};
-$("#btnStart").onclick = async () => { const ids = await submit("encode"); if (ids) { selJob = ids[0]; poll_now(); } };
-$("#btnPreview").onclick = startPreview;
-$("#btnBench").onclick = async () => { const ids = await submit("bench", { frames: Number($("#bnFrames").value || 120) }); if (ids) { selJob = ids[0]; poll_now(); } };
-$("#btnClear").onclick = async () => { await api("/api/jobs/clear", { method: "POST" }); poll_now(); };
-$("#btnCopy").onclick = () => navigator.clipboard.writeText($("#script").textContent);
-$("#presetSave").onclick = async () => {
-  const name = prompt("Preset name"); if (!name) return;
-  S.presets = await api("/api/presets/" + encodeURIComponent(name), { method: "POST", body: cleanCfg() }); renderPresets(); $("#presetSel").value = name;
-};
-$("#presetLoad").onclick = () => {
-  const p = S.presets[$("#presetSel").value]; if (!p) return;
-  cfg = mergeDeep(S.default_config, p); cfg.pre = p.pre || []; cfg.post = p.post || [];
-  loadConfigIntoUI(); changed();
-};
-$("#presetDel").onclick = async () => { const n = $("#presetSel").value; if (!S.presets[n] || !confirm("Delete preset " + n + "?")) return; S.presets = await api("/api/presets/" + encodeURIComponent(n), { method: "DELETE" }); renderPresets(); };
-
-(async function init() {
-  S = await api("/api/state");
-  let saved = null; try { saved = JSON.parse(localStorage.getItem("vsu.cfg") || "null"); } catch {}
-  cfg = mergeDeep(S.default_config, saved?.cfg || {});
-  cfg.pre = saved?.cfg?.pre || []; cfg.post = saved?.cfg?.post || [];
-  if (saved?.inputs) $("#inputs").value = saved.inputs;
-  if (saved?.frame) $("#pvFrame").value = saved.frame;
-  // Prefer the first backend that is actually detected if none was ever chosen
-  if (!saved) { const first = S.backends.find(b => backendAvail(b)); if (first) cfg.model.backend = first.id; }
-  setupAdders(); bindAll(); renderChips(); renderPresets(); loadConfigIntoUI();
-  refreshScript(); poll();
-})();
-</script>
+<script src="/static/js/000-state-head.js?v=__V__"></script>
+<script src="/static/js/010-state.js?v=__V__"></script>
+<script src="/static/js/020-helpers.js?v=__V__"></script>
+<script src="/static/js/030-toasts.js?v=__V__"></script>
+<script src="/static/js/040-params.js?v=__V__"></script>
+<script src="/static/js/050-pipeline.js?v=__V__"></script>
+<script src="/static/js/060-model.js?v=__V__"></script>
+<script src="/static/js/065-library.js?v=__V__"></script>
+<script src="/static/js/070-controls.js?v=__V__"></script>
+<script src="/static/js/075-estimate.js?v=__V__"></script>
+<script src="/static/js/080-presets.js?v=__V__"></script>
+<script src="/static/js/090-jobs.js?v=__V__"></script>
+<script src="/static/js/100-preview.js?v=__V__"></script>
+<script src="/static/js/105-metrics.js?v=__V__"></script>
+<script src="/static/js/110-files.js?v=__V__"></script>
+<script src="/static/js/120-settings.js?v=__V__"></script>
+<script src="/static/js/130-console.js?v=__V__"></script>
+<script src="/static/js/140-setup.js?v=__V__"></script>
+<script src="/static/js/150-pkgsearch.js?v=__V__"></script>
+<script src="/static/js/160-wiring.js?v=__V__"></script>
+<script src="/static/js/170-popouts.js?v=__V__"></script>
+<script src="/static/js/180-convert.js?v=__V__"></script>
+<script src="/static/js/190-timeline.js?v=__V__"></script>
 </body>
 </html>

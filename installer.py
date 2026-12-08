@@ -23,6 +23,7 @@ and has to come from amd.com.
 """
 from __future__ import annotations
 
+import consolelog
 import collections
 import hashlib
 import json
@@ -95,16 +96,53 @@ COMPONENTS = [
      "os": ["linux"], "os_reason": "PyPI only publishes a Linux build of vapoursynth-mlrt-migx (no Windows or macOS wheel)",
      "desc": "vapoursynth-mlrt-migx from PyPI. Linux only: there is no Windows wheel, so this cannot be installed "
              "on Windows. Replaces the vs-plugins vsmigx.dll (moved aside) when it succeeds."},
-    {"id": "bm3dvk2_wheel", "name": "BM3D denoise - GPU / Vulkan (pip wheel)", "needs_vs": True,
+    {"id": "bifrost_wheel", "tab": "plugins", "name": "Bifrost derainbow (pip wheel)", "needs_vs": True,
+     "desc": "vapoursynth-bifrost from PyPI (core.bifrost, Python 3.12+): temporal rainbow removal for 8-16 bit YUV."},
+    {"id": "bm3dvk2_wheel", "tab": "plugins", "name": "BM3D denoise - GPU / Vulkan (pip wheel)", "needs_vs": True,
      "desc": "vapoursynth-bm3dvk2 from PyPI (core.bm3dvk2, Python 3.12+). Runs on any GPU with a recent Vulkan "
              "driver (AMD, NVIDIA, Intel); no FFTW needed."},
-    {"id": "bm3d_wheel", "name": "BM3D denoise (pip wheel, CPU)", "needs_vs": True,
+    {"id": "bm3d_wheel", "tab": "plugins", "name": "BM3D denoise (pip wheel, CPU)", "needs_vs": True,
      "desc": "vapoursynth-bm3d from PyPI (core.bm3d, plugin API 4, Python 3.12+), plus libfftw3f-3.dll from fftw.org "
              "which the plugin needs. CPU only, not GPU accelerated."},
-    {"id": "temporalfix", "name": "vs_temporalfix (temporal stability, pip)", "needs_vs": True,
+    {"id": "temporalfix", "tab": "plugins", "name": "vs_temporalfix (temporal stability, pip)", "needs_vs": True,
      "desc": "vs-temporalfix from PyPI, installed into the portable Python (Temporal fix filters). The DirectML "
              "backend works on any DX12 GPU; its cuda/cpu backends additionally need PyTorch and tensorrt needs the "
              "[tensorrt] extra, neither of which is installed here."},
+    {"id": "vsjetpack_wheel", "tab": "plugins", "name": "vs-jetpack (vsmasktools, vstools, vsdenoise, ...)", "needs_vs": True,
+     "desc": "vsjetpack from PyPI (Python 3.12+): the Python helper libraries (vsmasktools, vstools, vsdenoise, vsscale ...). "
+             "Needed by the Restore original detail filter, and available to Custom VapourSynth code."},
+    {"id": "mvtools_wheel", "tab": "plugins", "name": "MVTools motion estimation (pip wheel)", "needs_vs": True,
+     "desc": "vapoursynth-mvtools from PyPI (core.mv, Python 3.12+): Super / Analyse / Degrain / Compensate and the "
+             "other motion-compensation filters. Installs the plugin only; use it from Custom VapourSynth code."},
+    {"id": "dotkill_wheel", "tab": "plugins", "name": "DotKill dot crawl / rainbow removal (pip wheel)", "needs_vs": True,
+     "desc": "vapoursynth-dotkill from PyPI (core.dotkill, Python 3.12+): DotKillS, DotKillT and DotKillZ for dot "
+             "crawl and rainbows in old analog sources. Installs the plugin only; use it from Custom VapourSynth code."},
+    {"id": "knlm_wheel", "tab": "plugins", "name": "KNLMeansCL denoise (pip wheel, OpenCL)", "needs_vs": True,
+     "desc": "vapoursynth-knlmeanscl from PyPI (core.knlm, Python 3.12+): GPU non-local means over OpenCL. "
+             "Used by the Denoise (KNLMeansCL) filter."},
+    {"id": "selur_scripts", "tab": "plugins", "name": "Selur's Hybrid scripts (degrain, dehalo, dering, deblock)", "needs_vs": True,
+     "deps": ["mvtools_wheel", "zsmooth_wheel", "deblock_wheel", "vszip_wheel", "feel_wheel"],
+     "desc": "The Python scripts from github.com/Selur/VapoursynthScriptsInHybrid, downloaded into vs-scripts/selur_hybrid: "
+             "Temporal degrain (TemporalDegrain2), Dehalo (FineDehalo, DeHalo_alpha), Dering (HQDeringmod, mdering) and "
+             "Deblock (Deblock_QED, AutoDeblock). Installing this also installs the plugins they use (MVTools, zsmooth, "
+             "deblock, vszip, vsfeel). The repository states no licence; the files are fetched from GitHub onto your "
+             "computer and are not redistributed with this program."},
+    {"id": "zsmooth_wheel", "tab": "plugins", "name": "zsmooth (RemoveGrain, Repair, Median, DCTFilter, ...) (pip wheel)", "needs_vs": True,
+     "desc": "vapoursynth-zsmooth from PyPI (core.zsmooth, Python 3.12+): fast RemoveGrain/Repair/Median/DCTFilter and "
+             "temporal smoothers. Used by the Selur scripts (dehalo, deblock)."},
+    {"id": "deblock_wheel", "tab": "plugins", "name": "Deblock (H.264 deblocking filter) (pip wheel)", "needs_vs": True,
+     "desc": "vapoursynth-deblock from PyPI (core.deblock, Python 3.12+). Used by Deblock_QED / AutoDeblock."},
+    {"id": "vszip_wheel", "tab": "plugins", "name": "vszip (BoxBlur, Limiter, metrics, ...) (pip wheel)", "needs_vs": True,
+     "desc": "vapoursynth-vszip from PyPI (core.vszip, Python 3.12+): faster BoxBlur/Limiter and more. Used by the "
+             "Selur scripts when present."},
+    {"id": "feel_wheel", "tab": "plugins", "name": "vsfeel Vulkan filters (DFTTest on the GPU) (pip wheel)", "needs_vs": True,
+     "desc": "vapoursynth-feel from PyPI (core.vsfeel, Python 3.12+): Vulkan filters including DFTTest, which runs on "
+             "any GPU with a recent Vulkan 1.4 driver (AMD, NVIDIA, Intel). Used by HQDeringmod and the FFT post filter "
+             "of TemporalDegrain2."},
+    {"id": "convert_wheel", "tab": "plugins", "name": "Model conversion for .pth / .pt / .safetensors (spandrel + PyTorch) (pip wheel)", "needs_vs": True,
+     "desc": "Lets the Upscale model section convert PyTorch checkpoints to ONNX (\"Convert .pth...\"). Installs spandrel "
+             "(detects the architecture) and PyTorch with pip; on Windows the PyPI PyTorch wheel is the CPU build, which is "
+             "all conversion needs (several hundred MB). Not used when upscaling."},
 ]
 COMP = {c["id"]: c for c in COMPONENTS}
 
@@ -149,6 +187,10 @@ STATE = _State()
 def log(msg) -> None:
     for line in str(msg).splitlines():
         STATE.log.append(line.rstrip())
+    try:
+        consolelog.add("install", msg)
+    except Exception:
+        pass
 
 
 def progress(label: str, done: int = 0, total: int = 0) -> None:
@@ -501,6 +543,8 @@ def _detect(cid: str, lay: Layout | None) -> bool:
             return False
     if cid in WHEELS:
         return _wheel_version(lay, WHEELS[cid][0]) is not None
+    if cid == "selur_scripts":
+        return (lay.scripts / SELUR_DIR / "degrain.py").is_file()
     return False
 
 
@@ -515,8 +559,14 @@ def _system_has(cid: str, env: dict) -> bool:
         return bool((env.get("pymods") or {}).get("vsmlrt"))
     if cid == "temporalfix":
         return bool((env.get("pymods") or {}).get("vs_temporalfix"))
+    if cid == "vsjetpack_wheel":
+        return bool((env.get("pymods") or {}).get("vstools"))
+    if cid == "selur_scripts":
+        return bool((env.get("pymods") or {}).get("degrain"))
     return {"bestsource": "bs", "ort_wheel": "ort", "ncnn_wheel": "ncnn", "migx_wheel": "migx",
-            "bm3d_wheel": "bm3d", "bm3dvk2_wheel": "bm3dvk2"}.get(cid) in ns
+            "bm3d_wheel": "bm3d", "bm3dvk2_wheel": "bm3dvk2", "bifrost_wheel": "bifrost",
+            "knlm_wheel": "knlm", "mvtools_wheel": "mv", "dotkill_wheel": "dotkill", "zsmooth_wheel": "zsmooth",
+            "deblock_wheel": "deblock", "vszip_wheel": "vszip", "feel_wheel": "vsfeel"}.get(cid) in ns
 
 
 def _manifest() -> dict:
@@ -542,6 +592,7 @@ def status(env: dict | None = None) -> dict:
         managed = _detect(c["id"], lay)
         system = (not managed) and _system_has(c["id"], env)
         comps.append({"id": c["id"], "name": c["name"], "desc": c["desc"], "needs_vs": c["needs_vs"],
+                      "tab": c.get("tab", "setup"),
                       "installed": managed, "present": managed or system,
                       "available": unavailable_reason(c["id"]) is None, "unavailable": unavailable_reason(c["id"]),
                       "source": "managed" if managed else ("system" if system else None),
@@ -549,7 +600,9 @@ def status(env: dict | None = None) -> dict:
     s = STATE
     return {"supported": IS_WIN, "tools_dir": str(TOOLS), "running": s.running, "current": s.current,
             "queue": list(s.queue), "results": dict(s.results), "error": s.error,
-            "progress": dict(s.progress), "log": list(s.log)[-250:], "components": comps}
+            "progress": dict(s.progress), "log": list(s.log)[-250:], "components": comps,
+            "custom": [{"package": k[4:], "version": v.get("version"), "time": v.get("time")}
+                       for k, v in man.items() if k.startswith("pip:")]}
 
 
 # --------------------------------------------------------------------------------------
@@ -820,10 +873,20 @@ WHEELS = {
     "migx_wheel": ("vapoursynth-mlrt-migx", "vsmigx.dll"),
     "bm3d_wheel": ("vapoursynth-bm3d", "bm3d.dll"),
     "bm3dvk2_wheel": ("vapoursynth-bm3dvk2", "bm3dvk2.dll"),
+    "bifrost_wheel": ("vapoursynth-bifrost", "bifrost.dll"),
+    "mvtools_wheel": ("vapoursynth-mvtools", "mvtools.dll"),
+    "dotkill_wheel": ("vapoursynth-dotkill", "dotkill.dll"),
+    "knlm_wheel": ("vapoursynth-knlmeanscl", None),
     "temporalfix": ("vs-temporalfix", None),      # pure Python: no plugin DLL to move aside
+    "vsjetpack_wheel": ("vsjetpack", None),
+    "zsmooth_wheel": ("vapoursynth-zsmooth", None),
+    "deblock_wheel": ("vapoursynth-deblock", None),
+    "vszip_wheel": ("vapoursynth-vszip", None),
+    "feel_wheel": ("vapoursynth-feel", None),
+    "convert_wheel": ("spandrel", None),          # pulls in torch + torchvision
 }
 # component id -> python module that must import after the pip install (checked and logged, not fatal)
-WHEEL_IMPORT = {"temporalfix": "vs_temporalfix"}
+WHEEL_IMPORT = {"temporalfix": "vs_temporalfix", "vsjetpack_wheel": "vsmasktools", "convert_wheel": "spandrel"}
 
 
 def _wheel_version(lay: Layout, pkg: str) -> str | None:
@@ -940,8 +1003,119 @@ INSTALLERS = {
     "migx_wheel": lambda: _install_wheel("migx_wheel"),
     "bm3d_wheel": lambda: _install_wheel("bm3d_wheel"),
     "bm3dvk2_wheel": lambda: _install_wheel("bm3dvk2_wheel"),
+    "bifrost_wheel": lambda: _install_wheel("bifrost_wheel"),
     "temporalfix": lambda: _install_wheel("temporalfix"),
+    "vsjetpack_wheel": lambda: _install_wheel("vsjetpack_wheel"),
+    "knlm_wheel": lambda: _install_wheel("knlm_wheel"),
+    "mvtools_wheel": lambda: _install_wheel("mvtools_wheel"),
+    "dotkill_wheel": lambda: _install_wheel("dotkill_wheel"),
+    "zsmooth_wheel": lambda: _install_wheel("zsmooth_wheel"),
+    "deblock_wheel": lambda: _install_wheel("deblock_wheel"),
+    "vszip_wheel": lambda: _install_wheel("vszip_wheel"),
+    "feel_wheel": lambda: _install_wheel("feel_wheel"),
+    "convert_wheel": lambda: _install_wheel("convert_wheel"),
+    "selur_scripts": lambda: _install_selur(),
 }
+
+
+# --------------------------------------------------------------------------------------
+# Any package from PyPI (or another index), chosen by name in the Plugins & filters tab
+# --------------------------------------------------------------------------------------
+_PKG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*(\[[A-Za-z0-9,._-]+\])?(==[A-Za-z0-9.+!*_-]+)?$")
+_INDEX_RE = re.compile(r"^https?://[^\s]+$", re.I)
+
+
+SELUR_DIR = "selur_hybrid"
+SELUR_ZIP = "https://codeload.github.com/Selur/VapoursynthScriptsInHybrid/zip/refs/heads/master"
+
+
+def _install_selur() -> None:
+    """Download the repository zip and copy its .py files (flat modules that import each other) into
+    vs-scripts/selur_hybrid. The folder is appended to sys.path by the generated filter code, not inserted, because the
+    modules have generic names (helpers, misc, color, sharpen, ...)."""
+    lay = _need_layout()
+    work = _workdir("selur")
+    zp = download(SELUR_ZIP, work / "selur.zip", "Selur's Hybrid scripts")
+    stage = work / "x"
+    extract_archive(zp, stage)
+    src = _unwrap(stage)
+    files = [f for f in src.glob("*.py") if f.is_file()]
+    need = {"degrain.py", "dehalo.py", "dering.py", "deblock.py", "helpers.py", "misc.py", "color.py", "sharpen.py"}
+    missing = sorted(need - {f.name for f in files})
+    if missing:
+        raise InstallError("The downloaded repository does not contain " + ", ".join(missing)
+                           + ". The repository layout may have changed.")
+    new = work / "out"
+    new.mkdir()
+    for f in files:
+        shutil.copy2(f, new / f.name)
+    lay.scripts.mkdir(parents=True, exist_ok=True)
+    _replace_dir(new, lay.scripts / SELUR_DIR)
+    log(f"Copied {len(files)} scripts to {lay.scripts / SELUR_DIR}")
+    py = _portable_python(lay)
+    if py:       # the import closure of the four scripts, tried the way the generated script does
+        code = (f"import sys; sys.path.append(r'{lay.scripts / SELUR_DIR}'); "
+                "import degrain, dehalo, dering, deblock; print('selur scripts import OK')")
+        rc, out = run_stream([str(py), "-c", code], cwd=lay.root, timeout=180)
+        if rc != 0:
+            tail = " | ".join(out.splitlines()[-3:]) if out else "no output"
+            log(f"Warning: the scripts were copied, but importing them failed: {tail}")
+    _record("selur_scripts", time.strftime("%Y-%m-%d"))
+
+
+def _install_pip_custom(cid: str, pkg: str, index: str | None) -> None:
+    lay = _need_layout()
+    py = _portable_python(lay)
+    if not py:
+        raise InstallError(f"No python.exe found in {lay.root}; this VapourSynth layout cannot run pip.")
+    progress(f"Installing {pkg} with pip", 0, 0)
+    cmd = [str(py), "-m", "pip", "install", "--upgrade", "--no-input", "--only-binary=:all:"]
+    if index:
+        cmd += ["--extra-index-url", index]
+    cmd += ["--", pkg]
+    log(f"Running: pip install {pkg}" + (f"  (extra index {index})" if index else ""))
+    rc, out = run_stream(cmd, cwd=lay.root)
+    if rc != 0:
+        hint = ""
+        if re.search(r"No module named pip", out):
+            hint = " The portable Python has no pip. Run: python -m ensurepip, then try again."
+        elif re.search(r"No matching distribution|Could not find a version", out):
+            hint = (f" pip found no prebuilt build of {pkg} for this Windows/Python combination (source builds are "
+                    f"not attempted). Check the package name and that it publishes a win_amd64 wheel for your Python "
+                    f"version, or add the index that carries it.")
+        raise InstallError(f"pip failed (exit code {rc}).{hint} See the log above.")
+    name = re.split(r"[\[=]", pkg, 1)[0]
+    rc, show = run_stream([str(py), "-m", "pip", "show", name], cwd=lay.root)
+    m = re.search(r"^Version:\s*(\S+)", show or "", re.M)
+    _record(cid, m.group(1) if m else "installed")
+
+
+def start_custom(pkg: str, index: str | None = None, on_done=None) -> str:
+    """Install one named pip package into the portable Python in the background (same runner/log as the
+    components). Only plain package names (optionally ==version) and http(s) index URLs are accepted, so nothing
+    typed here can be interpreted as a pip option."""
+    if not IS_WIN:
+        raise InstallError("Automatic setup is only available on Windows.")
+    pkg = (pkg or "").strip()
+    index = (index or "").strip() or None
+    if not _PKG_RE.match(pkg):
+        raise InstallError("Enter a package name such as vapoursynth-akarin, optionally with ==version.")
+    if index and not _INDEX_RE.match(index):
+        raise InstallError("The extra index must be an http(s) URL.")
+    cid = "pip:" + pkg
+    COMP[cid] = {"id": cid, "name": f"pip: {pkg}", "needs_vs": True, "desc": ""}
+    INSTALLERS[cid] = lambda: _install_pip_custom(cid, pkg, index)
+    with STATE.lock:
+        if STATE.running:
+            raise InstallError("An installation is already running.")
+        want = ["vapoursynth", cid] if not find_portable() else [cid]
+        STATE.cancel.clear()
+        STATE.running, STATE.queue, STATE.results, STATE.error = True, list(want), {}, None
+        STATE.started, STATE.finished, STATE.current = time.time(), None, None
+        STATE.log.clear()
+        progress("", 0, 0)
+    threading.Thread(target=_run, args=(want, on_done), daemon=True).start()
+    return cid
 
 
 # --------------------------------------------------------------------------------------
@@ -961,7 +1135,10 @@ def start(ids: list[str], on_done=None) -> list[str]:
     with STATE.lock:
         if STATE.running:
             raise InstallError("An installation is already running.")
-        want = [i for i in ORDER if i in set(ids)]
+        chosen = set(ids)
+        for i in list(chosen):                       # a component can pull in the plugins it needs
+            chosen.update(COMP[i].get("deps", []))
+        want = [i for i in ORDER if i in chosen]
         if not want:
             raise InstallError("Nothing selected.")
         if any(COMP[i]["needs_vs"] for i in want) and not find_portable() and "vapoursynth" not in want:
@@ -1014,11 +1191,14 @@ def _run(ids: list[str], on_done) -> None:
         shutil.rmtree(TOOLS / "_work", ignore_errors=True)
         STATE.current = None
         STATE.queue = []
-        STATE.running = False
-        STATE.finished = time.time()
         progress("", 0, 0)
+        # Re-detect BEFORE reporting "not running": the UI refreshes its filter lists the moment it sees the
+        # install end, and it must get the new plugin list, not the one from before the install.
         if on_done:
             try:
+                log("Re-detecting plugins ...")
                 on_done()
             except Exception as e:  # noqa: BLE001
                 log(f"[warn] post-install check failed: {e}")
+        STATE.finished = time.time()
+        STATE.running = False

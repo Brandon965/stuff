@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 from pathlib import Path
 from string import Template
@@ -45,12 +46,13 @@ MATRICES = [
 FILTERS: dict[str, dict] = {
     "trim": {
         "name": "Trim frames",
-        "desc": "Keep only frames start..end (end 0 = until the last frame).",
+        "desc": "Keep only frames start..end (end 0 = until the last frame). The `original` clip used by Custom code and "
+                "Restore original detail is trimmed the same way, so frames stay aligned.",
         "params": [
             {"key": "start", "label": "Start", "type": "int", "default": 0, "min": 0},
             {"key": "end", "label": "End", "type": "int", "default": 0, "min": 0},
         ],
-        "code": "_e = $end if $end > 0 else None\nclip = clip[$start:_e]",
+        "code": "_e = $end if $end > 0 else None\nclip = clip[$start:_e]\noriginal = original[$start:_e]",
     },
     "crop": {
         "name": "Crop",
@@ -63,31 +65,62 @@ FILTERS: dict[str, dict] = {
         ],
         "code": "clip = core.std.Crop(clip, left=$left, right=$right, top=$top, bottom=$bottom)",
     },
-    "qtgmc": {
-        "name": "Deinterlace (QTGMC)",
-        "desc": "Needs havsfunc + its plugin dependencies. Use before upscaling (pre stage).",
-        "pymod": "havsfunc",
+    "autocrop": {
+        "name": "Auto crop",
+        "desc": "Centre-crops the frame to a target size. It only ever removes pixels (it never pads or resizes): a "
+                "dimension that is already that size or smaller is left alone. Modes: Source size x scale (the "
+                "original size times a scale; 0 = the scale the pipeline actually applied), Original size (back to the "
+                "source's width and height, e.g. to undo padding), Size / box (a wanted width x height, from the list or "
+                "custom), Height only / Width only (the other side stays), Percent (of the current size) or Aspect ratio "
+                "(crop to e.g. 4:3 or 16:9 as large as possible). Sizes keep the chroma alignment, so an odd leftover "
+                "pixel can remain on 4:2:0 video. Use as a POST filter to undo padding, or anywhere to trim borders.",
         "params": [
-            {"key": "preset", "label": "Preset", "type": "select", "default": "Medium",
-             "options": ["Faster", "Fast", "Medium", "Slow", "Slower"]},
-            {"key": "tff", "label": "Top field first", "type": "bool", "default": True},
-            {"key": "fpsdiv", "label": "FPS divisor (1 = double rate)", "type": "int", "default": 2, "min": 1, "max": 2},
+            {"key": "mode", "label": "Mode", "type": "select", "default": "Source size x scale",
+             "options": ["Source size x scale", "Original size", "Size / box", "Height only", "Width only", "Percent",
+                         "Aspect ratio"]},
+            {"key": "scale", "label": "Scale (Source size x scale; 0 = auto)", "type": "float", "default": 0, "min": 0, "step": 0.5},
+            {"key": "box", "label": "Size / box", "type": "select", "default": "custom",
+             "options": ["custom", "640x480", "640x512", "720x480", "720x540", "720x576", "768x512", "768x576",
+                         "896x512", "960x768", "1024x768", "1280x768", "1472x1088", "1920x1088"]},
+            {"key": "bw", "label": "Custom width", "type": "int", "default": 1920, "min": 2},
+            {"key": "bh", "label": "Custom height", "type": "int", "default": 1080, "min": 2},
+            {"key": "value", "label": "Height / Width in px, or Percent", "type": "int", "default": 1080, "min": 1},
+            {"key": "arw", "label": "Aspect ratio, width part", "type": "int", "default": 16, "min": 1},
+            {"key": "arh", "label": "Aspect ratio, height part", "type": "int", "default": 9, "min": 1},
         ],
-        "code": "import havsfunc as haf\nclip = haf.QTGMC(clip, Preset=$preset, TFF=$tff, FPSDivisor=$fpsdiv)",
-    },
-    "dfttest": {
-        "name": "Denoise (DFTTest)",
-        "desc": "Frequency-domain denoiser. Good first step for noisy/compressed sources.",
-        "plugin": "dfttest",
-        "params": [
-            {"key": "sigma", "label": "Sigma", "type": "float", "default": 1.5, "min": 0, "step": 0.1},
-            {"key": "tbsize", "label": "Temporal size (1 = spatial)", "type": "int", "default": 1, "min": 1, "max": 7},
-        ],
-        "code": "clip = core.dfttest.DFTTest(clip, sigma=$sigma, tbsize=$tbsize)",
+        "code": (
+            "_ac_mode = $mode\n"
+            "_ac_box = $box\n"
+            "if _ac_mode == 'Source size x scale':\n"
+            "    _ac_s = $scale if $scale > 0 else (clip.width / _pre_w if '_pre_w' in globals() else 1.0)\n"
+            "    _ac_tw, _ac_th = int(round(_src_w * _ac_s)), int(round(_src_h * _ac_s))\n"
+            "elif _ac_mode == 'Original size':\n"
+            "    _ac_tw, _ac_th = _src_w, _src_h\n"
+            "elif _ac_mode == 'Size / box':\n"
+            "    _ac_tw, _ac_th = (($bw, $bh) if _ac_box == 'custom' else tuple(int(v) for v in _ac_box.split('x')))\n"
+            "elif _ac_mode == 'Height only':\n"
+            "    _ac_tw, _ac_th = clip.width, $value\n"
+            "elif _ac_mode == 'Width only':\n"
+            "    _ac_tw, _ac_th = $value, clip.height\n"
+            "elif _ac_mode == 'Percent':\n"
+            "    _ac_tw, _ac_th = int(round(clip.width * $value / 100.0)), int(round(clip.height * $value / 100.0))\n"
+            "else:\n"
+            "    _ac_ar = $arw / $arh\n"
+            "    if clip.width / clip.height > _ac_ar:\n"
+            "        _ac_tw, _ac_th = int(round(clip.height * _ac_ar)), clip.height\n"
+            "    else:\n"
+            "        _ac_tw, _ac_th = clip.width, int(round(clip.width / _ac_ar))\n"
+            "_ac_sw, _ac_sh = 1 << clip.format.subsampling_w, 1 << clip.format.subsampling_h\n"
+            "_ac_dx = max(clip.width - _ac_tw, 0) // _ac_sw * _ac_sw\n"
+            "_ac_dy = max(clip.height - _ac_th, 0) // _ac_sh * _ac_sh\n"
+            "if _ac_dx or _ac_dy:\n"
+            "    _ac_l, _ac_t = _ac_dx // 2 // _ac_sw * _ac_sw, _ac_dy // 2 // _ac_sh * _ac_sh\n"
+            "    clip = core.std.Crop(clip, left=_ac_l, right=_ac_dx - _ac_l, top=_ac_t, bottom=_ac_dy - _ac_t)"
+        ),
     },
     "knlm": {
         "name": "Denoise (KNLMeansCL)",
-        "desc": "GPU (OpenCL) non-local means. Runs on the same GPU as the model, so it can slow things down.",
+        "desc": "GPU (OpenCL) non-local means. Runs on the same GPU as the model, so it can slow things down. Needs the KNLMeansCL plugin (Settings > Plugins & filters).",
         "plugin": "knlm",
         "params": [
             {"key": "h", "label": "Strength (h)", "type": "float", "default": 0.8, "min": 0, "step": 0.1},
@@ -97,39 +130,6 @@ FILTERS: dict[str, dict] = {
             {"key": "channels", "label": "Channels", "type": "select", "default": "Y", "options": ["Y", "UV", "YUV"]},
         ],
         "code": "clip = core.knlm.KNLMeansCL(clip, d=$d, a=$a, s=$s, h=$h, channels=$channels)",
-    },
-    "deband": {
-        "name": "Deband (neo_f3kdb)",
-        "desc": "Removes banding; best as a post filter on 10-bit output.",
-        "plugin": "neo_f3kdb",
-        "params": [
-            {"key": "range", "label": "Range", "type": "int", "default": 15, "min": 1, "max": 31},
-            {"key": "y", "label": "Y threshold", "type": "int", "default": 48, "min": 0, "max": 511},
-            {"key": "c", "label": "Chroma threshold", "type": "int", "default": 48, "min": 0, "max": 511},
-            {"key": "grain", "label": "Grain", "type": "int", "default": 16, "min": 0, "max": 100},
-            {"key": "dyn", "label": "Dynamic grain", "type": "bool", "default": False},
-        ],
-        "code": ("clip = core.neo_f3kdb.Deband(clip, range=$range, y=$y, cb=$c, cr=$c, "
-                 "grainy=$grain, grainc=$grain, sample_mode=2, dynamic_grain=$dyn)"),
-    },
-    "cas": {
-        "name": "Sharpen (CAS)",
-        "desc": "Contrast Adaptive Sharpening on luma. Light touch, post stage.",
-        "plugin": "cas",
-        "params": [
-            {"key": "sharp", "label": "Sharpness", "type": "float", "default": 0.3, "min": 0, "max": 1, "step": 0.05},
-        ],
-        "code": "clip = core.cas.CAS(clip, sharpness=$sharp, planes=[0])",
-    },
-    "grain": {
-        "name": "Add grain",
-        "desc": "Re-adds fine grain after upscaling (hides plastic look).",
-        "plugin": "grain",
-        "params": [
-            {"key": "var", "label": "Luma variance", "type": "float", "default": 0.4, "min": 0, "step": 0.1},
-            {"key": "const", "label": "Static grain", "type": "bool", "default": False},
-        ],
-        "code": "clip = core.grain.Add(clip, var=$var, uvar=0.0, constant=$const)",
     },
     "resize": {
         "name": "Resize",
@@ -143,16 +143,100 @@ FILTERS: dict[str, dict] = {
         "code": ("_w = $width or clip.width\n_h = $height or clip.height\n"
                  "clip = getattr(core.resize, $kernel)(clip, width=_w, height=_h)"),
     },
+    "resizefit": {
+        "name": "Resize within source (keeps aspect, never upscales)",
+        "desc": "Resizes the frame it receives while keeping its aspect ratio, and never makes it larger than it is "
+                "(unless you allow that). E.g. 768x576 -> 720x540 with Height 540. Modes: Height or Width (the other "
+                "side follows the aspect ratio), Percent of the current size, or Fit in box (the largest size that fits "
+                "a box such as a model's static input size; Pad adds black bars to reach the exact box). Sizes are "
+                "rounded to the chosen multiple (8 or 16 suit static-shape ONNX models). Use it as a PRE filter to "
+                "shrink the source before upscaling, or as a POST filter to shrink the result.",
+        "params": [
+            {"key": "mode", "label": "Mode", "type": "select", "default": "Height",
+             "options": ["Height", "Width", "Percent", "Fit in box"]},
+            {"key": "value", "label": "Height / Width in px, or Percent", "type": "int", "default": 540, "min": 1},
+            {"key": "box", "label": "Box (Fit in box)", "type": "select", "default": "768x576",
+             "options": ["custom", "640x480", "640x512", "720x480", "720x540", "720x576", "768x512", "768x576",
+                         "896x512", "960x768", "1024x768", "1280x768", "1472x1088", "1920x1088"]},
+            {"key": "bw", "label": "Custom box width", "type": "int", "default": 768, "min": 2},
+            {"key": "bh", "label": "Custom box height", "type": "int", "default": 576, "min": 2},
+            {"key": "mult", "label": "Round sizes to a multiple of", "type": "select", "default": "2",
+             "options": ["2", "4", "8", "16", "32"]},
+            {"key": "pad", "label": "Pad with black to the exact box (Fit in box)", "type": "bool", "default": False},
+            {"key": "upscale", "label": "Allow making the frame larger", "type": "bool", "default": False},
+            {"key": "kernel", "label": "Kernel", "type": "select", "default": "Spline36",
+             "options": ["Point", "Bilinear", "Bicubic", "Lanczos", "Spline16", "Spline36", "Spline64"]},
+        ],
+        "code": (
+            "_rf_w, _rf_h = clip.width, clip.height\n"
+            "_rf_m = max(int($mult), 1 << clip.format.subsampling_w, 1 << clip.format.subsampling_h)\n"
+            "_rf_box = $box\n"
+            "_rf_bw, _rf_bh = (($bw, $bh) if _rf_box == 'custom' else tuple(int(v) for v in _rf_box.split('x')))\n"
+            "_rf_mode = $mode\n"
+            "if _rf_mode == 'Height':\n"
+            "    _rf_s = $value / _rf_h\n"
+            "elif _rf_mode == 'Width':\n"
+            "    _rf_s = $value / _rf_w\n"
+            "elif _rf_mode == 'Percent':\n"
+            "    _rf_s = $value / 100.0\n"
+            "else:\n"
+            "    _rf_s = min(_rf_bw / _rf_w, _rf_bh / _rf_h)\n"
+            "if not $upscale:\n"
+            "    _rf_s = min(_rf_s, 1.0)\n"
+            "_rf_fit = _rf_mode == 'Fit in box'      # a box is a limit, so round down; otherwise round to the nearest multiple\n"
+            "_rf_r = (lambda v: int(v) // _rf_m * _rf_m) if _rf_fit else (lambda v: int(round(v / _rf_m)) * _rf_m)\n"
+            "_rf_nw, _rf_nh = max(_rf_m, _rf_r(_rf_w * _rf_s)), max(_rf_m, _rf_r(_rf_h * _rf_s))\n"
+            "if not $upscale:\n"
+            "    _rf_nw, _rf_nh = min(_rf_nw, max(_rf_m, _rf_w // _rf_m * _rf_m)), min(_rf_nh, max(_rf_m, _rf_h // _rf_m * _rf_m))\n"
+            "if (_rf_nw, _rf_nh) != (_rf_w, _rf_h):\n"
+            "    clip = getattr(core.resize, $kernel)(clip, width=_rf_nw, height=_rf_nh)\n"
+            "if $pad and _rf_fit and (clip.width < _rf_bw or clip.height < _rf_bh):\n"
+            "    _rf_ew, _rf_eh = max(_rf_bw - clip.width, 0) // 2 * 2, max(_rf_bh - clip.height, 0) // 2 * 2\n"
+            "    _rf_l, _rf_t = _rf_ew // 2 // (1 << clip.format.subsampling_w) * (1 << clip.format.subsampling_w), _rf_eh // 2 // (1 << clip.format.subsampling_h) * (1 << clip.format.subsampling_h)\n"
+            "    if clip.format.color_family == vs.YUV and clip.format.sample_type == vs.INTEGER:      # real black (limited range), not green\n"
+            "        _rf_bk = [16 << (clip.format.bits_per_sample - 8)] + [128 << (clip.format.bits_per_sample - 8)] * 2\n"
+            "    else:\n"
+            "        _rf_bk = [0.0] * clip.format.num_planes\n"
+            "    clip = core.std.AddBorders(clip, left=_rf_l, right=_rf_ew - _rf_l, top=_rf_t, bottom=_rf_eh - _rf_t, color=_rf_bk)"),
+    },
     "custom": {
         "name": "Custom VapourSynth code",
-        "desc": "Your own code. `core`, `vs` and `clip` are available; assign the result back to `clip`.",
+        "desc": "Your own code. `core`, `vs` and `clip` are available; assign the result back to `clip`. `original` is the source "
+                "video as loaded (before any filter, original size and format; only Trim is applied to it so frames stay aligned), "
+                "e.g. to compare against or merge with: "
+                "`original = core.resize.Spline36(original, clip.width, clip.height, format=clip.format.id)`.",
         "params": [
+            {"key": "name", "label": "Name (shown on the filter card; optional)", "type": "text", "default": ""},
             {"key": "src", "label": "Code", "type": "code", "default": "# clip = core.std.FlipHorizontal(clip)\n"},
         ],
         "code": "$src",
     },
 }
 
+
+FILTERS["detailblend"] = {
+    "name": "Restore original detail (detail mask)",
+    "desc": "Blends the original (pre-upscale) video back in where it has detail: a detail mask of the source decides where, "
+            "and 'Strength' caps how much. Lower = sharper upscale, higher = more original detail. Use as a POST filter. "
+            "Needs vs-jetpack (Settings > Plugins & filters). Uses the same source as Custom code's `original`.",
+    "pymod": "vstools",
+    "params": [
+        {"key": "strength", "label": "Strength (0 = none, 1 = full original where there is detail)", "type": "float",
+         "default": 0.3, "min": 0, "max": 1, "step": 0.05},
+        {"key": "taps", "label": "Lanczos taps for resizing the original", "type": "int", "default": 4, "min": 1, "max": 16},
+    ],
+    "code": (
+        "from vsmasktools import detail_mask\n"
+        "from vstools import get_y\n"
+        "# the mask must have the clip's bit depth (MaskedMerge needs the same format or its gray equivalent)\n"
+        "_dm_gray = clip.format.replace(color_family=vs.GRAY, subsampling_w=0, subsampling_h=0)\n"
+        "_dm_mask = detail_mask(get_y(original))\n"
+        "_dm_mask = core.resize.Bilinear(_dm_mask, width=clip.width, height=clip.height, format=_dm_gray.id)\n"
+        "_dm_mask = core.std.Expr(_dm_mask, expr='x $strength *')\n"
+        "_dm_orig = core.resize.Lanczos(original, width=clip.width, height=clip.height, format=clip.format.id, filter_param_a=$taps)\n"
+        "clip = core.std.MaskedMerge(clip, _dm_orig, _dm_mask)"
+    ),
+}
 
 FILTERS["bm3d"] = {
     "name": "Denoise (BM3D, CPU)",
@@ -233,6 +317,11 @@ FILTERS["bm3dvk2"] = {
         "_bm_o = core.bm3dvk2.BM3D(_bm_in, **_bm_kw)\n"
         "if $final:\n"
         "    _bm_o = core.bm3dvk2.BM3D(_bm_in, ref=_bm_o, **_bm_kw)\n"
+        "# the Vulkan plugin returns GPU-resident frames: bring them back to the CPU before the CPU resize/dither below\n"
+        "try:\n"
+        "    _bm_o = core.std.GPUDownload(_bm_o)\n"
+        "except (vs.Error, AttributeError):\n"
+        "    pass  # already a CPU clip (or this VapourSynth has no GPU clips)\n"
         "if _bm_rgb:\n"
         "    clip = core.resize.Point(_bm_o, format=_bm_f.id, dither_type='error_diffusion')\n"
         "else:\n"
@@ -240,6 +329,172 @@ FILTERS["bm3dvk2"] = {
         "    clip = core.std.ShufflePlanes([_bm_o, clip, clip], [0, 1, 2], vs.YUV) if _bm_f.color_family == vs.YUV else _bm_o"
     ),
 }
+
+FILTERS["bifrost"] = {
+    "name": "Derainbow (Bifrost)",
+    "desc": "Temporal derainbowing (vapoursynth-bifrost). Removes rainbow/dot-crawl colour artifacts from composite video "
+            "on static areas; moving blocks keep their original chroma. Use as a PRE filter, directly after the source. "
+            "Needs 8-16 bit YUV. Rainbows added AFTER telecine: leave 'Interlaced' on and run it before inverse telecine. "
+            "Rainbows added BEFORE telecine: fix the telecine first, then turn 'Interlaced' off. "
+            "Settings > Set up components installs it.",
+    "plugin": "bifrost",
+    "params": [
+        {"key": "interlaced", "label": "Interlaced (splits fields; off for progressive / already IVTC'd video)", "type": "bool", "default": True},
+        {"key": "luma_thresh", "label": "Luma threshold (blocks changing less than this count as static)", "type": "float", "default": 10.0, "min": 0, "step": 1},
+        {"key": "variation", "label": "Variation (min chroma change that counts as a rainbow; raise to cut false positives)", "type": "int", "default": 5, "min": 0, "max": 255},
+        {"key": "conservative_mask", "label": "Conservative mask (only process detected rainbow pixels)", "type": "bool", "default": False},
+        {"key": "blockx", "label": "Block width", "type": "int", "default": 4, "min": 2, "max": 64},
+        {"key": "blocky", "label": "Block height", "type": "int", "default": 4, "min": 2, "max": 64},
+    ],
+    "code": ("clip = core.bifrost.Bifrost(clip, luma_thresh=$luma_thresh, variation=$variation, "
+             "conservative_mask=$conservative_mask, interlaced=$interlaced, blockx=$blockx, blocky=$blocky)"),
+}
+FILTERS["dotkill"] = {
+    "name": "Dot crawl removal (DotKill)",
+    "desc": "vapoursynth-dotkill. S = purely spatial (luma only, use it AFTER field matching / IVTC, 1-4 iterations). "
+            "T = spatio-temporal dot crawl + rainbow remover and Z = pseudo-spatial; both are for NTSC video whose "
+            "rainbows were added after 3:2 pulldown and must run BEFORE field matching, with the right cycle offset "
+            "(find it by trial and error; 0-4). Needs 8-16 bit 4:2:0 YUV (S also takes gray). Use as a PRE filter. "
+            "Settings > Plugins & filters installs it.",
+    "plugin": "dotkill",
+    "params": [
+        {"key": "mode", "label": "Mode", "type": "select", "default": "S (spatial)", "options": ["S (spatial)", "T (spatio-temporal)", "Z (pseudo-spatial)"]},
+        {"key": "iterations", "label": "Iterations (S only, 1-4 works best)", "type": "int", "default": 1, "min": 1, "max": 10},
+        {"key": "offset", "label": "Pulldown cycle offset (T/Z, 0-4)", "type": "int", "default": 0, "min": 0, "max": 4},
+        {"key": "order", "label": "Field order (T/Z; usually 0)", "type": "int", "default": 0, "min": 0, "max": 1},
+        {"key": "dupthresh", "label": "Block change threshold (T only, 32-128; 0 = same as Z)", "type": "int", "default": 64, "min": 0, "max": 255},
+        {"key": "tratio", "label": "Temporal ratio (T only; higher = less artifacting in motion)", "type": "int", "default": 3, "min": 1, "max": 16},
+        {"key": "show", "label": "Show debug overlay (T only)", "type": "bool", "default": False},
+    ],
+    "code": (
+        "_dk = $mode[0]\n"
+        "if _dk == 'S':\n"
+        "    clip = core.dotkill.DotKillS(clip, iterations=$iterations)\n"
+        "elif _dk == 'T':\n"
+        "    clip = core.dotkill.DotKillT(clip, order=$order, offset=$offset, dupthresh=$dupthresh, tratio=$tratio, show=$show)\n"
+        "else:\n"
+        "    clip = core.dotkill.DotKillZ(clip, order=$order, offset=$offset)"
+    ),
+}
+FILTERS["mvdegrain"] = {
+    "name": "Denoise (MVTools MDegrain)",
+    "desc": "Motion-compensated temporal denoise with vapoursynth-mvtools (Super + Analyse + Degrain1-3). Good for "
+            "grain/noise on moving footage; best as a PRE filter (denoise, then upscale). Needs 8-16 bit integer "
+            "YUV or gray (not float). Higher temporal radius = stronger but slower. "
+            "Settings > Plugins & filters installs it.",
+    "plugin": "mv",
+    "params": [
+        {"key": "tr", "label": "Temporal radius (frames each side, 1-3)", "type": "int", "default": 2, "min": 1, "max": 3},
+        {"key": "thsad", "label": "Strength (thsad: higher = more denoise, more blur/ghosting)", "type": "int", "default": 150, "min": 1, "max": 1000},
+        {"key": "thsadc", "label": "Chroma strength (thsadc)", "type": "int", "default": 150, "min": 1, "max": 1000},
+        {"key": "blksize", "label": "Block size", "type": "select", "default": "16", "options": ["8", "16", "32"]},
+        {"key": "pel", "label": "Sub-pixel precision (pel: 1 fast, 2 better)", "type": "select", "default": "2", "options": ["1", "2", "4"]},
+        {"key": "search", "label": "Search mode (4 = exhaustive-ish/UMH, 3 = EPZ, 5 = hex)", "type": "int", "default": 4, "min": 0, "max": 5},
+        {"key": "planes", "label": "Planes", "type": "select", "default": "YUV", "options": ["Y", "UV", "YUV"]},
+    ],
+    "code": (
+        "_mv_bs = int($blksize)\n"
+        "_mv_chroma = $planes != 'Y'\n"
+        "_mv_sup = core.mv.Super(clip, pel=int($pel), sharp=2, chroma=_mv_chroma)\n"
+        "_mv_vecs = []\n"
+        "for _mv_d in range(1, $tr + 1):\n"
+        "    for _mv_isb in (True, False):\n"
+        "        _mv_vecs.append(core.mv.Analyse(_mv_sup, isb=_mv_isb, delta=_mv_d, blksize=_mv_bs, overlap=_mv_bs // 2, "
+        "search=$search, truemotion=True, chroma=_mv_chroma))\n"
+        "clip = getattr(core.mv, 'Degrain%d' % $tr)(clip, _mv_sup, *_mv_vecs, thsad=$thsad, thsadc=$thsadc, "
+        "plane={'Y': 0, 'UV': 3, 'YUV': 4}[$planes])"
+    ),
+}
+FILTERS["fixchromableeding"] = {
+    "name": "Fix chroma bleeding (FixChromaBleedingMod)",
+    "desc": "Pulls bleeding colour (mostly red/magenta) back towards edges: shifts the chroma and merges it in through a "
+            "mask built from the V plane. Needs integer YUV (8-16 bit). Use as a PRE filter. Bundled with the UI "
+            "(vsfuncs/chromableeding.py), nothing to install.",
+    "params": [
+        {"key": "cx", "label": "Chroma shift X", "type": "int", "default": 4, "min": -32, "max": 32},
+        {"key": "cy", "label": "Chroma shift Y", "type": "int", "default": 4, "min": -32, "max": 32},
+        {"key": "thr", "label": "Mask threshold (higher = more area treated)", "type": "float", "default": 4.0, "min": 0, "step": 0.5},
+        {"key": "strength", "label": "Chroma saturation of the shifted copy", "type": "float", "default": 0.8, "min": 0, "step": 0.1},
+        {"key": "blur", "label": "Blur the mask", "type": "bool", "default": False},
+    ],
+    "code": ("import chromableeding\n"
+             "clip = chromableeding.FixChromaBleedingMod(clip, cx=$cx, cy=$cy, thr=$thr, strength=$strength, blur=$blur)"),
+}
+
+FILTERS["chromashift"] = {
+    "name": "Chroma shift (sub-pixel X/Y)",
+    "desc": "Moves only the colour (U/V) planes by a sub-pixel amount; luma is untouched. Fixes chroma that sits off the "
+            "edges (misregistered colour, VHS/analogue shifts) when the bleeding fix can't. Amounts are in luma pixels: "
+            "positive X = colour moves right, positive Y = down. Typical values are fractions like 0.5 or -1.25. "
+            "Needs YUV; other formats pass through unchanged. Use as a PRE filter. Nothing to install.",
+    "params": [
+        {"key": "x", "label": "Shift X (luma pixels, + = right)", "type": "float", "default": 0.0, "min": -16, "max": 16, "step": 0.05},
+        {"key": "y", "label": "Shift Y (luma pixels, + = down)", "type": "float", "default": 0.0, "min": -16, "max": 16, "step": 0.05},
+        {"key": "kernel", "label": "Interpolation", "type": "select", "default": "Spline36",
+         "options": ["Bicubic", "Spline36", "Lanczos", "Bilinear"]},
+    ],
+    "code": ("if clip.format.color_family == vs.YUV and clip.format.num_planes == 3:\n"
+             "    _cs_dx = $x / (1 << clip.format.subsampling_w)\n"
+             "    _cs_dy = $y / (1 << clip.format.subsampling_h)\n"
+             "    _cs_f = getattr(core.resize, $kernel)\n"
+             "    _cs_p = [core.std.ShufflePlanes(clip, i, vs.GRAY) for i in range(3)]\n"
+             "    for _i in (1, 2):\n"
+             "        _cs_p[_i] = _cs_f(_cs_p[_i], src_left=-_cs_dx, src_top=-_cs_dy)\n"
+             "    clip = core.std.ShufflePlanes(_cs_p, [0, 0, 0], vs.YUV)"),
+}
+
+FILTERS["chromasnap"] = {
+    "name": "Chroma snap to luma edges (guided)",
+    "desc": "Fixes soft, smeared colour (low-resolution chroma from VHS / analogue / old DVD sources) by using the sharp "
+            "luma plane as a guide: colour is pulled back onto the black outlines instead of bleeding past them "
+            "(a guided filter, built-in VapourSynth functions only, nothing to install). Works best on flat-colour "
+            "animation. Runs in 32-bit float and returns the clip in its original format. YUV only; other formats pass "
+            "through. Use as a PRE filter; run it before Derainbow/Dot crawl if those struggle with the soft colour. "
+            "Tip: set 'Preview' to U or V to look at one colour plane on its own.",
+    "params": [
+        {"key": "radius", "label": "Radius (luma pixels; about as wide as the colour smear)", "type": "int", "default": 6, "min": 1, "max": 32},
+        {"key": "eps", "label": "Edge sensitivity (lower = snaps harder to luma edges, higher = softer)", "type": "float",
+         "default": 0.002, "min": 0.00005, "max": 1, "step": 0.0005},
+        {"key": "mix", "label": "Strength (0 = original colour, 1 = fully snapped)", "type": "float", "default": 1.0, "min": 0, "max": 1, "step": 0.05},
+        {"key": "show", "label": "Preview", "type": "select", "default": "off", "options": ["off", "U", "V"]},
+    ],
+    "code": ("_gf_f = clip.format\n"
+             "if _gf_f.color_family == vs.YUV and _gf_f.num_planes == 3:\n"
+             "    _gf_c = core.resize.Spline36(clip, format=vs.YUV444PS, matrix_s=_MX, matrix_in_s=_MX)\n"
+             "    _gf_y = core.std.ShufflePlanes(_gf_c, 0, vs.GRAY)\n"
+             "    _gf_r = $radius\n"
+             "    _gf_box = lambda c: core.std.BoxBlur(c, hradius=_gf_r, vradius=_gf_r)\n"
+             "    _gf_mi = _gf_box(_gf_y)\n"
+             "    _gf_vi = core.std.Expr([_gf_box(core.std.Expr([_gf_y, _gf_y], 'x y *')), _gf_mi], 'x y y * -')\n"
+             "    _gf_out = []\n"
+             "    for _gf_n in (1, 2):\n"
+             "        _gf_p = core.std.ShufflePlanes(_gf_c, _gf_n, vs.GRAY)\n"
+             "        _gf_mp = _gf_box(_gf_p)\n"
+             "        _gf_ip = _gf_box(core.std.Expr([_gf_y, _gf_p], 'x y *'))\n"
+             "        _gf_a = core.std.Expr([_gf_ip, _gf_mi, _gf_mp, _gf_vi], 'x y z * - a ' + repr($eps) + ' + /')\n"
+             "        _gf_b = core.std.Expr([_gf_mp, _gf_a, _gf_mi], 'x y z * -')\n"
+             "        _gf_q = core.std.Expr([_gf_box(_gf_a), _gf_y, _gf_box(_gf_b)], 'x y * z +')\n"
+             "        _gf_out.append(core.std.Merge(_gf_p, _gf_q, weight=$mix))\n"
+             "    if $show == 'off':\n"
+             "        _gf_m = core.std.CopyFrameProps(core.std.ShufflePlanes([_gf_y, _gf_out[0], _gf_out[1]], [0, 0, 0], vs.YUV), _gf_c)\n"
+             "        clip = core.resize.Spline36(_gf_m, format=_gf_f.id, matrix_s=_MX, matrix_in_s=_MX, dither_type='error_diffusion')\n"
+             "    else:\n"
+             "        clip = core.std.Expr(_gf_out[0 if $show == 'U' else 1], 'x 0.5 +')"),
+}
+
+FILTERS["colorgrade"] = {'name': 'Colour: grade (levels, contrast, saturation, hue)', 'desc': "Whole-picture colour correction in 32-bit float using built-in VapourSynth functions only (nothing to install). Order: input levels -> gamma -> output levels -> contrast -> brightness for the picture, and hue / saturation / warm-cool / green-magenta on the colour. Works on RGB or YUV and returns the clip in its original format. Put it AFTER the model to grade the upscaled picture, or before it to fix a bad source first. To change only one colour (e.g. make green greener but leave dark green alone) use 'Colour: selective'.", 'params': [{'key': 'brightness', 'label': 'Brightness (%, added)', 'type': 'float', 'default': 0.0, 'min': -50, 'max': 50, 'step': 0.5}, {'key': 'contrast', 'label': 'Contrast (1 = unchanged, pivots around mid grey)', 'type': 'float', 'default': 1.0, 'min': 0, 'max': 3, 'step': 0.02}, {'key': 'gamma', 'label': 'Gamma (above 1 = brighter midtones)', 'type': 'float', 'default': 1.0, 'min': 0.1, 'max': 4, 'step': 0.02}, {'key': 'saturation', 'label': 'Saturation (1 = unchanged, 0 = black & white)', 'type': 'float', 'default': 1.0, 'min': 0, 'max': 3, 'step': 0.02}, {'key': 'hue', 'label': 'Hue rotation (degrees)', 'type': 'float', 'default': 0.0, 'min': -180, 'max': 180, 'step': 1}, {'key': 'temp', 'label': 'Temperature (negative = cooler/blue, positive = warmer/orange)', 'type': 'float', 'default': 0.0, 'min': -100, 'max': 100, 'step': 1}, {'key': 'tint', 'label': 'Tint (negative = green, positive = magenta)', 'type': 'float', 'default': 0.0, 'min': -100, 'max': 100, 'step': 1}, {'key': 'in_lo', 'label': 'Input black (%)', 'type': 'float', 'default': 0.0, 'min': 0, 'max': 99, 'step': 0.5}, {'key': 'in_hi', 'label': 'Input white (%)', 'type': 'float', 'default': 100.0, 'min': 1, 'max': 100, 'step': 0.5}, {'key': 'out_lo', 'label': 'Output black (%)', 'type': 'float', 'default': 0.0, 'min': 0, 'max': 99, 'step': 0.5}, {'key': 'out_hi', 'label': 'Output white (%)', 'type': 'float', 'default': 100.0, 'min': 1, 'max': 100, 'step': 0.5}], 'code': '_cg_f = clip.format\n_cg_ok = _cg_f.color_family in (vs.RGB, vs.YUV) and _cg_f.num_planes == 3\nif _cg_ok:\n    _cg_rgb = _cg_f.color_family == vs.RGB\n    if _cg_rgb:\n        _cg_c = core.resize.Spline36(clip, format=vs.YUV444PS, matrix_s=_MX)\n    else:\n        _cg_c = core.resize.Spline36(clip, format=vs.YUV444PS, matrix_s=_MX, matrix_in_s=_MX)\n    _cg_p = [core.std.ShufflePlanes(_cg_c, i, vs.GRAY) for i in range(3)]\n    import math as _m\n    _cg_il, _cg_ih = $in_lo / 100.0, max($in_hi / 100.0, $in_lo / 100.0 + 0.001)\n    _cg_ol, _cg_oh = $out_lo / 100.0, max($out_hi / 100.0, $out_lo / 100.0 + 0.001)\n    _cg_a = _m.radians($hue)\n    _cg_cs, _cg_sn = _m.cos(_cg_a) * $saturation, _m.sin(_cg_a) * $saturation\n    _cg_ty = (-$temp + $tint) * 0.0006\n    _cg_tz = ($temp + $tint) * 0.0006\n    _cg_ey = ("x %r - %r * 0 max 1 min %r pow %r * %r + 0.5 - %r * 0.5 + %r + 0 max 1 min"\n              % (_cg_il, 1.0 / (_cg_ih - _cg_il), 1.0 / $gamma, _cg_oh - _cg_ol, _cg_ol, $contrast, $brightness / 100.0))\n    _cg_eu = "y %r * z %r * - %r +" % (_cg_cs, _cg_sn, _cg_ty)\n    _cg_ev = "y %r * z %r * + %r +" % (_cg_sn, _cg_cs, _cg_tz)\n    _cg_o = [core.std.Expr(_cg_p, e) for e in (_cg_ey, _cg_eu, _cg_ev)]\n    _cg_o = core.std.CopyFrameProps(core.std.ShufflePlanes(_cg_o, [0, 0, 0], vs.YUV), _cg_c)\n    if _cg_rgb:\n        clip = core.resize.Spline36(_cg_o, format=_cg_f.id, matrix_in_s=_MX, dither_type=\'error_diffusion\')\n    else:\n        clip = core.resize.Spline36(_cg_o, format=_cg_f.id, matrix_s=_MX, matrix_in_s=_MX, dither_type=\'error_diffusion\')\n'}
+
+FILTERS["colorselect"] = {'name': 'Colour: selective (change one colour, leave the rest)', 'desc': "Secondary colour correction: picks pixels by hue, then limits them by colourfulness and brightness, and only those pixels get the changes. Example, greener greens but dark greens untouched: Target = Green, Brightness min = 40 (%), Saturation gain = 1.4. The selection is smooth-edged (Softness) and can be blurred (Feather). Turn on 'Show mask' to see what is selected: white = fully changed, black = untouched. Add several of these to the pipeline for several colours. Built-in VapourSynth functions only; runs in 32-bit float, any RGB/YUV format.", 'params': [{'key': 'target', 'label': 'Target colour', 'type': 'select', 'default': 'Green', 'options': ['Red', 'Orange', 'Skin tones', 'Yellow', 'Green', 'Cyan', 'Blue', 'Purple', 'Magenta', 'Custom hue']}, {'key': 'hue_c', 'label': 'Custom hue (0 red, 60 yellow, 120 green, 180 cyan, 240 blue, 300 magenta)', 'type': 'float', 'default': 120.0, 'min': 0, 'max': 360, 'step': 1}, {'key': 'width', 'label': 'Hue range (+/- degrees around the target)', 'type': 'float', 'default': 30.0, 'min': 1, 'max': 180, 'step': 1}, {'key': 'hsoft', 'label': 'Hue softness (degrees of fade-out outside the range)', 'type': 'float', 'default': 20.0, 'min': 0, 'max': 90, 'step': 1}, {'key': 'sat_lo', 'label': 'Colourfulness min (%; raise to skip washed-out colours)', 'type': 'float', 'default': 0.0, 'min': 0, 'max': 100, 'step': 1}, {'key': 'sat_hi', 'label': 'Colourfulness max (%)', 'type': 'float', 'default': 100.0, 'min': 0, 'max': 100, 'step': 1}, {'key': 'luma_lo', 'label': 'Brightness min (%; raise to leave dark areas alone)', 'type': 'float', 'default': 0.0, 'min': 0, 'max': 100, 'step': 1}, {'key': 'luma_hi', 'label': 'Brightness max (%; lower to leave highlights alone)', 'type': 'float', 'default': 100.0, 'min': 0, 'max': 100, 'step': 1}, {'key': 'soft', 'label': 'Softness of the colourfulness / brightness limits (%)', 'type': 'float', 'default': 10.0, 'min': 0.5, 'max': 50, 'step': 0.5}, {'key': 'feather', 'label': 'Feather (blur the selection, pixels; 0 = off)', 'type': 'int', 'default': 0, 'min': 0, 'max': 64}, {'key': 'hue_shift', 'label': 'Hue shift (degrees)', 'type': 'float', 'default': 0.0, 'min': -180, 'max': 180, 'step': 1}, {'key': 'sat_gain', 'label': 'Saturation gain (1 = unchanged)', 'type': 'float', 'default': 1.3, 'min': 0, 'max': 4, 'step': 0.05}, {'key': 'bright', 'label': 'Brightness change (%, added)', 'type': 'float', 'default': 0.0, 'min': -50, 'max': 50, 'step': 0.5}, {'key': 'gain', 'label': 'Brightness gain (1 = unchanged)', 'type': 'float', 'default': 1.0, 'min': 0, 'max': 3, 'step': 0.05}, {'key': 'show', 'label': 'Show mask (white = changed, black = untouched)', 'type': 'bool', 'default': False}], 'code': '_cg_f = clip.format\n_cg_ok = _cg_f.color_family in (vs.RGB, vs.YUV) and _cg_f.num_planes == 3\nif _cg_ok:\n    _cg_rgb = _cg_f.color_family == vs.RGB\n    if _cg_rgb:\n        _cg_c = core.resize.Spline36(clip, format=vs.YUV444PS, matrix_s=_MX)\n    else:\n        _cg_c = core.resize.Spline36(clip, format=vs.YUV444PS, matrix_s=_MX, matrix_in_s=_MX)\n    _cg_p = [core.std.ShufflePlanes(_cg_c, i, vs.GRAY) for i in range(3)]\n    import math as _m, colorsys as _cs\n    _kr, _kb = {"709": (0.2126, 0.0722), "2020ncl": (0.2627, 0.0593)}.get(_MX, (0.299, 0.114))\n    def _uv(_h):\n        _r, _g, _b = _cs.hsv_to_rgb((_h % 360.0) / 360.0, 1.0, 1.0)\n        _y = _kr * _r + (1 - _kr - _kb) * _g + _kb * _b\n        return (_b - _y) / (2 * (1 - _kb)), (_r - _y) / (2 * (1 - _kr))\n    _hues = {"Red": 0, "Orange": 30, "Skin tones": 22, "Yellow": 60, "Green": 120, "Cyan": 180, "Blue": 225, "Purple": 275, "Magenta": 320}\n    _h0 = _hues.get($target, $hue_c)\n    _tu, _tv = _uv(_h0)\n    _cmax = _m.hypot(_tu, _tv)\n    _tu, _tv = _tu / _cmax, _tv / _cmax\n    _a0 = _m.atan2(_tv, _tu)\n    def _cosd(_d):                       # cosine of the colour-plane angle between the target and the hue _d degrees away\n        _s = 0.0\n        for _e in (_h0 - _d, _h0 + _d):\n            _u, _v = _uv(_e)\n            _s += abs((_m.atan2(_v, _u) - _a0 + _m.pi) % (2 * _m.pi) - _m.pi)\n        return _m.cos(min(_s / 2, _m.pi))\n    _c_in, _c_out = _cosd($width), _cosd(min($width + $hsoft, 180.0))\n    def _sm(_e):                         # smoothstep of an expression already scaled to 0..1\n        return "%s 0 max 1 min dup dup * swap -2 * 3 + *" % _e\n    def _band(_e, _lo, _hi, _s):\n        _lo, _hi, _s = _lo / 100.0, _hi / 100.0, max(_s / 100.0, 0.001)\n        _o = []\n        if _lo > 0:\n            _o.append(_sm("%s %r - %r /" % (_e, _lo - _s, _s)))\n        if _hi < 1:\n            _o.append(_sm("%r %s - %r /" % (_hi + _s, _e, _s)))\n        return _o\n    _mag = "y dup * z dup * + sqrt"\n    _cosx = "y %r * z %r * + %s 0.000001 + /" % (_tu, _tv, _mag)\n    _parts = [_sm("%s %r - %r /" % (_cosx, _c_out, max(_c_in - _c_out, 0.000001)))]\n    _parts += _band("%s %r /" % (_mag, _cmax), $sat_lo, $sat_hi, $soft)\n    _parts += _band("x", $luma_lo, $luma_hi, $soft)\n    _mexpr = " ".join(_parts[:1] + [q + " *" for q in _parts[1:]])\n    _cg_m = core.std.Expr(_cg_p, _mexpr)\n    if $feather > 0:\n        _cg_m = core.std.BoxBlur(_cg_m, hradius=$feather, vradius=$feather, hpasses=2, vpasses=2)\n    _ra = _m.radians($hue_shift)\n    _co, _si, _sg = _m.cos(_ra), _m.sin(_ra), $sat_gain - 1.0\n    _ins = _cg_p + [_cg_m]      # x, y, z = Y, U, V; a = the mask\n    if $show:\n        _cg_o = [core.std.Expr(_ins, "a"), core.std.BlankClip(_cg_p[1], color=[0.0]), core.std.BlankClip(_cg_p[2], color=[0.0])]\n    else:\n        _cg_o = [core.std.Expr(_ins, "x a %r * + 1 a %r * + * 0 max 1 min" % ($bright / 100.0, $gain - 1.0)),\n                 core.std.Expr(_ins, "y %r * z %r * - y - a * y + 1 a %r * + *" % (_co, _si, _sg)),\n                 core.std.Expr(_ins, "y %r * z %r * + z - a * z + 1 a %r * + *" % (_si, _co, _sg))]\n    _cg_o = core.std.CopyFrameProps(core.std.ShufflePlanes(_cg_o, [0, 0, 0], vs.YUV), _cg_c)\n    if _cg_rgb:\n        clip = core.resize.Spline36(_cg_o, format=_cg_f.id, matrix_in_s=_MX, dither_type=\'error_diffusion\')\n    else:\n        clip = core.resize.Spline36(_cg_o, format=_cg_f.id, matrix_s=_MX, matrix_in_s=_MX, dither_type=\'error_diffusion\')\n'}
+
+FILTERS["colorgrade"]["pickers"] = [
+    {"id": "wb", "label": "Pick neutral grey (white balance)",
+     "title": "Click something that should be grey or white in the preview. Temperature and tint are set so it becomes neutral. "
+              "Pick on the result (B) to refine the current grade, or on the source (A) to start from scratch."}]
+FILTERS["colorselect"]["pickers"] = [
+    {"id": "hue", "label": "Pick colour", "title": "Click the colour you want to change in the preview: sets Target colour to its hue."},
+    {"id": "huerange", "label": "Pick colour + range",
+     "title": "Like Pick colour, and also limits Brightness and Colourfulness to a band around the clicked pixel, so only similar "
+              "shades are selected (darker or paler versions of the colour are left alone)."}]
 
 FILTERS["temporalfix_model"] = {
     "name": "Temporal fix (AI model)",
@@ -278,15 +533,28 @@ FILTERS["temporalfix_classic"] = {
             "Crop black borders first (they cause ghosting). Use as a POST filter. Needs vs_temporalfix (installed by Settings > Set up components).",
     "pymod": "vs_temporalfix",
     "params": [
-        {"key": "strength", "label": "Strength (400-700 is typical)", "type": "float", "default": 500.0, "min": 0, "step": 10},
+        {"key": "strength", "label": "Strength (400-700 is typical)", "type": "int", "default": 500, "min": 0, "step": 10},
         {"key": "tr", "label": "Temporal radius (frames averaged)", "type": "int", "default": 6, "min": 1, "max": 20},
-        {"key": "denoise", "label": "Also remove leftover grain/flicker", "type": "bool", "default": False},
+        {"key": "denoise", "label": "Denoise", "type": "bool", "default": False},
         {"key": "exclude", "label": "Exclude frame ranges, e.g. [10 20] [600 900]", "type": "text", "default": ""},
         {"key": "debug", "label": "Debug (show unfixed areas in pink)", "type": "bool", "default": False},
+        # vs_temporalfix >= 2.2 runs its pre-filter on subsampled (4:2:0) chroma and resizes to width/32 x height/32
+        # (AverageColorFixFast(..., 32)). When either result is odd - 480/32 = 15, 1080/32 = 33, 1440/32 = 45 -
+        # the resize fails with "Resize error 1027: image dimensions must be divisible by subsampling factor".
+        # Padding the picture to a multiple of 128 (edge pixels repeated, cropped off again afterwards) avoids it.
+        {"key": "pad_multiple", "label": "Pad picture to a multiple of (avoids 'divisible by subsampling factor' errors; 0 = off)",
+         "type": "int", "default": 128, "min": 0, "max": 512, "step": 64},
     ],
     "code": ("import vs_temporalfix\n"
+             "_tfc_w, _tfc_h, _tfc_m = clip.width, clip.height, $pad_multiple\n"
+             "_tfc_pw, _tfc_ph = (-_tfc_w % _tfc_m, -_tfc_h % _tfc_m) if _tfc_m > 1 else (0, 0)\n"
+             "if _tfc_pw or _tfc_ph:\n"
+             "    clip = core.resize.Point(clip, _tfc_w + _tfc_pw, _tfc_h + _tfc_ph, src_left=0, src_top=0, "
+             "src_width=_tfc_w + _tfc_pw, src_height=_tfc_h + _tfc_ph)\n"
              "clip = vs_temporalfix.classic(clip, strength=$strength, tr=$tr, denoise=$denoise, "
-             "exclude=$exclude or None, debug=$debug)"),
+             "exclude=$exclude or None, debug=$debug)\n"
+             "if _tfc_pw or _tfc_ph:\n"
+             "    clip = core.std.Crop(clip, right=_tfc_pw, bottom=_tfc_ph)"),
 }
 
 
@@ -481,9 +749,79 @@ def _literal(ptype: str, value):
         return repr(float(value))
     return repr(value)
 
+def _stem(p) -> str:
+    return Path(re.split(r"[\\/]", str(p))[-1]).stem      # works for C:\\x\\m.onnx and /x/m.onnx alike
+
+
+def chain_items(cfg: dict) -> list[dict]:
+    """The pipeline as one ordered list of {"type": "filter"|"model", ...}. `cfg["chain"]` (several models, filters
+    anywhere between them) wins; older configs (pre / model / post) are converted."""
+    ch = cfg.get("chain")
+    if isinstance(ch, list):
+        return [dict(x) for x in ch if isinstance(x, dict)]
+    out = [dict(f, type="filter") for f in cfg.get("pre") or []]
+    out.append(dict(cfg.get("model") or {}, type="model"))
+    out += [dict(f, type="filter") for f in cfg.get("post") or []]
+    return out
+
+
+def split_chain(cfg: dict):
+    """-> (pre filters, steps, post filters, has_model). `steps` runs from the first to the last model node:
+    [("filter", item) | ("model", dict)]. Filters before the first model node run on the source clip, filters after
+    the last one run after the output conversion; filters between models run on the model's RGB output. Model
+    nodes with no path (or switched off) are skipped. With no model node at all every filter is a pre filter."""
+    items = chain_items(cfg)
+    idx = [i for i, x in enumerate(items) if x.get("type") == "model"]
+    if not idx:
+        return [x for x in items if x.get("type") != "model"], [], [], False
+    pre = [x for x in items[:idx[0]]]
+    post = [x for x in items[idx[-1] + 1:]]
+    steps = []
+    for x in items[idx[0]:idx[-1] + 1]:
+        if x.get("type") == "model":
+            if x.get("path") and x.get("enabled", True) is not False:
+                steps.append(("model", x))
+        else:
+            steps.append(("filter", x))
+    has = any(k == "model" for k, _ in steps)
+    if not has:
+        steps = []
+    return pre, steps, post, has
+
+
+def bench_stages(cfg: dict) -> list[tuple[str, str]]:
+    """The stages a speed check times, in order: [(stage id for build_script, label)]. Each later stage includes the
+    earlier ones, so the cost of a stage is the difference between neighbouring results."""
+    pre, steps, post, has = split_chain(_merge_cfg(cfg))
+    out = [("decode", "Decode (source filter)")]       # filters between two models are timed together with the next model
+    if any(x.get("type") != "model" for x in pre):
+        out.append(("pre", "Pre filters"))
+    k = 0
+    for kind, it in steps:
+        if kind == "model":
+            k += 1
+            out.append((f"model{k}", "Model" + (f" {k}" if sum(1 for a, _ in steps if a == "model") > 1 else "") + f": {_stem(it['path'])}"))
+    out.append(("full", "Convert + post filters" if post else "Output conversion"))
+    return out
+
+
+def model_label(cfg: dict) -> str | None:
+    """Name(s) of the upscale model(s) a job uses (several joined with +), or None when it only runs filters."""
+    _, steps, _, has = split_chain(_merge_cfg(cfg))
+    names = [_stem(x["path"]) for k, x in steps if k == "model"]
+    return "+".join(names) if names else None
+
+
+def first_model(cfg: dict) -> dict:
+    _, steps, _, _ = split_chain(_merge_cfg(cfg))
+    for k, x in steps:
+        if k == "model":
+            return x
+    return _merge_cfg(cfg).get("model") or {}
+
 
 def render_filter(item: dict) -> str | None:
-    """item = {"id": "dfttest", "enabled": True, "params": {...}} -> python code or None."""
+    """item = {"id": "crop", "enabled": True, "params": {...}} -> python code or None."""
     if not item.get("enabled", True):
         return None
     spec = FILTERS.get(item.get("id"))
@@ -498,7 +836,12 @@ def render_filter(item: dict) -> str | None:
         except (TypeError, ValueError):
             values[p["key"]] = _literal(p["type"], p["default"])
     body = Template(spec["code"]).safe_substitute(values)
-    return f"# --- {spec['name']}\n{body}"
+    title = spec["name"]
+    if item.get("id") == "custom":        # a custom filter can carry the user's own name
+        own = " ".join(str(given.get("name") or "").split())
+        if own:
+            title = f"{spec['name']}: {own}"
+    return f"# --- {title}\n{body}"
 
 
 def _merge_cfg(cfg: dict) -> dict:
@@ -510,6 +853,214 @@ def _merge_cfg(cfg: dict) -> dict:
         else:
             out[k] = v
     return out
+
+
+# --------------------------------------------------------------------------------------
+# Filters from Selur's VapoursynthScriptsInHybrid (https://github.com/Selur/VapoursynthScriptsInHybrid).
+# The scripts are downloaded by Settings > Plugins & filters ("Selur's Hybrid scripts") into vs-scripts/selur_hybrid
+# and imported from there; the plugins they use come from the pip wheels listed next to it. `plugins` = every entry
+# must be loaded; "a|b" means any one of a, b is enough.
+# --------------------------------------------------------------------------------------
+SELUR_IMPORT = (
+    "for _p in os.environ.get('VSU_PYPATH', '').split(os.pathsep):\n"
+    "    _d = os.path.join(_p, 'selur_hybrid')\n"
+    "    if _p and os.path.isdir(_d) and _d not in sys.path:\n"
+    "        sys.path.append(_d)      # appended: the scripts use generic module names (helpers, misc, color ...)\n"
+)
+_SELUR_NOTE = (" From Selur's Hybrid scripts: install \"Selur's Hybrid scripts\" in Settings > Plugins & filters "
+               "(it also installs the plugins it needs). Needs integer YUV/gray (8-16 bit).")
+_PLANES3 = {"key": "planes", "label": "Planes", "type": "select", "default": "YUV", "options": ["Y", "UV", "YUV"]}
+
+FILTERS["selur_td2"] = {
+    "name": "Temporal degrain (TemporalDegrain2)",
+    "desc": "Motion-compensated temporal denoise (TemporalDegrain2: MVTools degrain, with optional FFT post-filter and "
+            "sharpening). Best as a PRE filter on grainy/noisy footage; slow at high radius." + _SELUR_NOTE,
+    "plugins": ["mv"], "pymod": "degrain",
+    "params": [
+        {"key": "tr", "label": "Temporal radius (degrainTR, 1-3)", "type": "int", "default": 1, "min": 1, "max": 3},
+        {"key": "grain", "label": "Grain level (0 light, 1 medium, 2 heavy)", "type": "int", "default": 2, "min": 0, "max": 2},
+        {"key": "planes", "label": "Planes", "type": "select", "default": "YUV", "options": ["Y", "UV", "YUV"]},
+        {"key": "postfft", "label": "Post FFT denoise (0 off, 1 FFT3D, 2 DFTTest, 3 KNLMeans/NLMeans)", "type": "int", "default": 0, "min": 0, "max": 3},
+        {"key": "postsigma", "label": "Post denoise sigma", "type": "int", "default": 1, "min": 0, "max": 100},
+        {"key": "sharp", "label": "Extra sharpening", "type": "bool", "default": False},
+    ],
+    "code": SELUR_IMPORT + (
+                "from degrain import TemporalDegrain2\n"
+        "clip = TemporalDegrain2(clip, degrainTR=$tr, degrainPlane={'Y': 0, 'UV': 3, 'YUV': 4}[$planes], "
+        "grainLevel=$grain, postFFT=$postfft, postSigma=$postsigma, extraSharp=$sharp)"),
+}
+FILTERS["selur_finedehalo"] = {
+    "name": "Dehalo (FineDehalo)",
+    "desc": "Removes halos around edges while protecting real detail (DeHalo_alpha limited by an edge mask). Use it "
+            "before the upscale, or after it with a larger radius, on over-sharpened sources." + _SELUR_NOTE,
+    "pymod": "dehalo",
+    "params": [
+        {"key": "rx", "label": "Radius X", "type": "float", "default": 2.0, "min": 0.5, "step": 0.1},
+        {"key": "ry", "label": "Radius Y (0 = same as X)", "type": "float", "default": 0, "min": 0, "step": 0.1},
+        {"key": "thmi", "label": "Mask min threshold", "type": "int", "default": 80, "min": 0, "max": 255},
+        {"key": "thma", "label": "Mask max threshold", "type": "int", "default": 128, "min": 0, "max": 255},
+        {"key": "thlimi", "label": "Limit min", "type": "int", "default": 50, "min": 0, "max": 255},
+        {"key": "thlima", "label": "Limit max", "type": "int", "default": 100, "min": 0, "max": 255},
+        {"key": "darkstr", "label": "Dark halo strength", "type": "float", "default": 1.0, "min": 0, "step": 0.1},
+        {"key": "brightstr", "label": "Bright halo strength", "type": "float", "default": 1.0, "min": 0, "step": 0.1},
+        {"key": "contra", "label": "Contra-sharpen (0 = off)", "type": "float", "default": 0.0, "min": 0, "step": 0.1},
+        {"key": "excl", "label": "Exclude edges next to other edges", "type": "bool", "default": True},
+    ],
+    "code": SELUR_IMPORT + (
+             "from dehalo import FineDehalo\n"
+             "clip = FineDehalo(clip, rx=$rx, ry=($ry or None), thmi=$thmi, thma=$thma, thlimi=$thlimi, thlima=$thlima, "
+             "darkstr=$darkstr, brightstr=$brightstr, contra=$contra, excl=$excl)"),
+}
+FILTERS["selur_dehaloalpha"] = {
+    "name": "Dehalo (DeHalo_alpha)",
+    "desc": "The classic DeHalo_alpha: shrinks bright/dark halos by comparing the frame with a blurred, minimum/maximum "
+            "version. Simpler and more aggressive than FineDehalo (no edge protection)." + _SELUR_NOTE,
+    "pymod": "dehalo",
+    "params": [
+        {"key": "rx", "label": "Radius X", "type": "float", "default": 2.0, "min": 0.5, "step": 0.1},
+        {"key": "ry", "label": "Radius Y", "type": "float", "default": 2.0, "min": 0.5, "step": 0.1},
+        {"key": "darkstr", "label": "Dark halo strength", "type": "float", "default": 1.0, "min": 0, "step": 0.1},
+        {"key": "brightstr", "label": "Bright halo strength", "type": "float", "default": 1.0, "min": 0, "step": 0.1},
+        {"key": "lowsens", "label": "Low sensitivity", "type": "float", "default": 50.0, "min": 0, "max": 255, "step": 1},
+        {"key": "highsens", "label": "High sensitivity", "type": "float", "default": 50.0, "min": 0, "max": 255, "step": 1},
+        {"key": "ss", "label": "Supersampling", "type": "float", "default": 1.5, "min": 1, "step": 0.1},
+    ],
+    "code": SELUR_IMPORT + (
+             "from dehalo import DeHalo_alpha\n"
+             "clip = DeHalo_alpha(clip, rx=$rx, ry=$ry, darkstr=$darkstr, brightstr=$brightstr, lowsens=$lowsens, "
+             "highsens=$highsens, ss=$ss)"),
+}
+FILTERS["selur_hqdering"] = {
+    "name": "Dering (HQDeringmod)",
+    "desc": "Removes ringing (the ghost lines next to sharp edges) by smoothing only a mask of the areas around edges. "
+            "It denoises with DFTTest, so it needs one of: vsfeel (Vulkan, installed here), neo_fft3d, dfttest or "
+            "vszipcu." + _SELUR_NOTE,
+    "plugins": ["vsfeel|neo_fft|dfttest|vszipcu|dfttest2"], "pymod": "dering",
+    "params": [
+        {"key": "mrad", "label": "Mask grow radius", "type": "int", "default": 1, "min": 0, "max": 8},
+        {"key": "msmooth", "label": "Mask smoothing", "type": "int", "default": 1, "min": 0, "max": 8},
+        {"key": "incedge", "label": "Include edges in the mask", "type": "bool", "default": False},
+        {"key": "mthr", "label": "Ring mask threshold", "type": "int", "default": 60, "min": 0, "max": 255},
+        {"key": "sigma", "label": "Smoothing strength (sigma)", "type": "float", "default": 128.0, "min": 0, "step": 4},
+        {"key": "sharp", "label": "Sharpness (0-3)", "type": "int", "default": 1, "min": 0, "max": 3},
+        {"key": "thr", "label": "Limit threshold", "type": "float", "default": 12.0, "min": 0, "step": 1},
+        {"key": "elast", "label": "Limit elasticity", "type": "float", "default": 2.0, "min": 1, "step": 0.1},
+        {"key": "planes", "label": "Planes", "type": "select", "default": "Y", "options": ["Y", "YUV"]},
+    ],
+    "code": SELUR_IMPORT + (
+             "from dering import HQDeringmod\n"
+             "clip = HQDeringmod(clip, mrad=$mrad, msmooth=$msmooth, incedge=$incedge, mthr=$mthr, sigma=$sigma, "
+             "sharp=$sharp, thr=$thr, elast=$elast, planes={'Y': 0, 'YUV': [0, 1, 2]}[$planes])"),
+}
+FILTERS["selur_mdering"] = {
+    "name": "Dering (mdering, light)",
+    "desc": "A light, fast de-ringing filter that needs only built-in VapourSynth filters (nothing to install apart "
+            "from the scripts)." + _SELUR_NOTE,
+    "pymod": "dering",
+    "params": [{"key": "thr", "label": "Threshold", "type": "float", "default": 2.0, "min": 0, "step": 0.5}],
+    "code": SELUR_IMPORT + "from dering import mdering\nclip = mdering(clip, thr=$thr)",
+}
+TEXTURE_HELPER = '''\
+def _texture_transfer(clip, ref_path, radius=3, passes=1, edge=True, chroma=True, matrix="709"):
+    """Lehmer-style merge: take the high-frequency detail (and optionally the chroma) of a reference clip
+    (e.g. a Blu-ray of the same title) and merge it into the low frequencies of `clip` (e.g. a DVD), scaled to
+    clip's size. Both must be already synced and colour-matched; this only transfers detail, it does not align."""
+    import os as _os
+    if not _os.path.isfile(ref_path):
+        raise RuntimeError("Texture transfer: reference file not found: " + str(ref_path))
+    if matrix in (None, "", "auto"):
+        matrix = _matrix(clip, "auto")
+    ref = _load(ref_path, _SRC_PREFER)
+    # The reference is assumed to be colour-matched already; 4:4:4 16-bit keeps the detail we merge.
+    if ref.width != clip.width or ref.height != clip.height:
+        ref = core.resize.Bicubic(ref, width=clip.width, height=clip.height, format=vs.YUV444P16)
+    else:
+        ref = core.resize.Bicubic(ref, format=vs.YUV444P16)
+    if clip.format.color_family == vs.YUV:
+        base = core.resize.Bicubic(clip, format=vs.YUV444P16)
+    else:
+        base = core.resize.Bicubic(clip, format=vs.YUV444P16, matrix_s=matrix)
+
+    def _merge(tv, cr):
+        tv_high = core.std.MakeDiff(tv, tv.std.BoxBlur(hradius=radius, hpasses=passes, vradius=radius, vpasses=passes))
+        tv_low = core.std.MakeDiff(tv, tv_high)
+        cr_high = core.std.MakeDiff(cr, cr.std.BoxBlur(hradius=radius, hpasses=passes, vradius=radius, vpasses=passes))
+        cr_high = core.std.Expr([tv_high, cr_high],
+            "x 32768 - 3 pow y 32768 - 3 pow + x 32768 - 2 pow y 32768 - 2 pow 0.0001 + + / 32768 +")
+        return core.std.MergeDiff(tv_low, cr_high)
+
+    base_l = core.std.ShufflePlanes(base, 0, vs.GRAY)
+    ref_l = core.std.ShufflePlanes(ref, 0, vs.GRAY)
+    merged_l = _merge(base_l, ref_l)
+    if edge and hasattr(core, "tcanny"):
+        mask = core.tcanny.TCanny(base_l, op=0, mode=1, sigma=0.1, scale=8.0, t_h=8.0, t_l=1.0, opt=1)
+        mask = core.std.Levels(mask, min_in=4000, min_out=0)
+        merged_l = core.std.MaskedMerge(merged_l, base_l, mask)
+    if chroma:
+        out = core.std.ShufflePlanes([merged_l, ref, ref], [0, 1, 2], colorfamily=vs.YUV)
+    else:
+        out = core.std.ShufflePlanes([merged_l, base, base], [0, 1, 2], colorfamily=vs.YUV)
+    return core.resize.Bicubic(out, format=clip.format)
+'''
+
+FILTERS["texture_transfer"] = {
+    "name": "Texture / detail transfer (Lehmer merge)",
+    "desc": "Combines a higher-quality reference of the same shot (e.g. a Blu-ray of a DVD) with your source: the "
+            "reference's fine detail is merged into the source's low frequencies, edge detail of the source is kept, "
+            "and the reference's sharper chroma can be added. The reference is opened separately and rescaled to the "
+            "current size. The two sources MUST already be perfectly synced and aligned (e.g. with vs_align) and "
+            "colour-matched (e.g. vs_colorfix) - this filter only transfers detail, it does not align or match "
+            "colours. Use it as a PRE filter (best on the source before upscaling). Edge protection needs the tcanny "
+            "plugin; without it the edge step is skipped. Very different sources may look better without the edge "
+            "mask or the reference chroma.",
+    "plugins": ["tcanny"],
+    "params": [
+        {"key": "ref", "label": "Reference video file (Blu-ray etc.)", "type": "text", "default": ""},
+        {"key": "radius", "label": "Detail radius (BoxBlur radius)", "type": "int", "default": 3, "min": 1, "max": 12},
+        {"key": "passes", "label": "BoxBlur passes (higher = smoother split)", "type": "int", "default": 1, "min": 1, "max": 3},
+        {"key": "edge", "label": "Protect edges (TCanny mask)", "type": "bool", "default": True},
+        {"key": "chroma", "label": "Add the reference's chroma", "type": "bool", "default": True},
+        {"key": "matrix", "label": "Colour matrix", "type": "select", "default": "auto", "options": ["auto", "709", "470bg", "170m", "2020ncl"]},
+    ],
+    "code": TEXTURE_HELPER + "clip = _texture_transfer(clip, $ref, radius=$radius, passes=$passes, edge=$edge, "
+                            "chroma=$chroma, matrix=$matrix)",
+}
+FILTERS["selur_deblockqed"] = {
+    "name": "Deblock (Deblock_QED)",
+    "desc": "Removes compression blocks: deblocks the block edges and the block interiors separately, then merges. Good "
+            "for blocky MPEG-2/H.264 sources. Needs the deblock plugin and a DCTFilter (zsmooth)." + _SELUR_NOTE,
+    "plugins": ["deblock", "zsmooth|oxidctf|dctf|neo_smo"], "pymod": "deblock",
+    "params": [
+        {"key": "quant1", "label": "Quant, block edges (higher = stronger)", "type": "int", "default": 24, "min": 0, "max": 60},
+        {"key": "quant2", "label": "Quant, block interiors", "type": "int", "default": 26, "min": 0, "max": 60},
+        {"key": "aoff1", "label": "Alpha offset 1", "type": "int", "default": 1, "min": -6, "max": 6},
+        {"key": "boff1", "label": "Beta offset 1", "type": "int", "default": 2, "min": -6, "max": 6},
+        {"key": "aoff2", "label": "Alpha offset 2", "type": "int", "default": 1, "min": -6, "max": 6},
+        {"key": "boff2", "label": "Beta offset 2", "type": "int", "default": 2, "min": -6, "max": 6},
+        {"key": "uv", "label": "Chroma (3 = process, 2 = copy, 1 = leave)", "type": "int", "default": 3, "min": 1, "max": 3},
+    ],
+    "code": SELUR_IMPORT + (
+             "from deblock import Deblock_QED\n"
+             "clip = Deblock_QED(clip, quant1=$quant1, quant2=$quant2, aOff1=$aoff1, bOff1=$boff1, aOff2=$aoff2, "
+             "bOff2=$boff2, uv=$uv)"),
+}
+FILTERS["selur_autodeblock"] = {
+    "name": "Deblock (AutoDeblock)",
+    "desc": "Measures how blocky each frame is and picks a Deblock_QED strength per frame (stronger on blocky frames, "
+            "nothing on clean ones)." + _SELUR_NOTE,
+    "plugins": ["deblock", "zsmooth|oxidctf|dctf|neo_smo"], "pymod": "deblock",
+    "params": [
+        {"key": "edgevalue", "label": "Edge mask threshold", "type": "int", "default": 24, "min": 0, "max": 255},
+        {"key": "deblocky", "label": "Deblock luma", "type": "bool", "default": True},
+        {"key": "deblockuv", "label": "Deblock chroma", "type": "bool", "default": True},
+        {"key": "fast", "label": "Fast (cheaper deblock)", "type": "bool", "default": False},
+        {"key": "redfix", "label": "Red fix", "type": "bool", "default": False},
+    ],
+    "code": SELUR_IMPORT + (
+             "from deblock import AutoDeblock\n"
+             "clip = AutoDeblock(clip, edgevalue=$edgevalue, deblocky=$deblocky, deblockuv=$deblockuv, "
+             "fastdeblock=$fast, redfix=$redfix)"),
+}
 
 
 HEADER = '''\
@@ -550,6 +1101,8 @@ def _load(path, prefer):
         if n == "ffms2" and hasattr(core, "ffms2"):
             return core.ffms2.Source(path)
     raise RuntimeError("No source plugin available (need bs, lsmas or ffms2)")
+
+_SRC_PREFER = "bestsource"
 '''
 
 MATRIX_HELPER = '''\
@@ -689,6 +1242,48 @@ def onnx_input_shape(path: str) -> list | None:
     return None
 
 
+_DTYPE_CACHE: dict = {}
+
+
+def onnx_input_dtype(path: str) -> int | None:
+    """ONNX element type of the first real graph input: 1 = float32, 10 = float16 (None = unknown).
+    Layout: ValueInfoProto.type(2) -> TypeProto.tensor_type(1) -> Tensor.elem_type(1)."""
+    import mmap
+    try:
+        key = (path, os.path.getmtime(path))
+    except OSError:
+        return None
+    if key in _DTYPE_CACHE:
+        return _DTYPE_CACHE[key]
+    dt = None
+    try:
+        with open(path, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as buf:
+            graph = next((span for fn, span in _pb_blobs(buf, 0, len(buf)) if fn == 7), None)
+            if graph is not None:
+                inits, inputs = set(), []
+                for fn, span in _pb_blobs(buf, *graph):
+                    if fn == 5:
+                        inits.update(bytes(buf[a:b]) for f2, (a, b) in _pb_blobs(buf, *span) if f2 == 8)
+                    elif fn == 11:
+                        inputs.append(span)
+                for span in inputs:
+                    name, et = b"", None
+                    for f2, sp2 in _pb_blobs(buf, *span):
+                        if f2 == 1:
+                            name = bytes(buf[sp2[0]:sp2[1]])
+                        elif f2 == 2:
+                            for f3, sp3 in _pb_blobs(buf, *sp2):
+                                if f3 == 1:
+                                    et = next((v for f4, w4, v in _pb_fields(buf, *sp3) if f4 == 1 and w4 == 0), None)
+                    if name not in inits and et is not None:
+                        dt = et
+                        break
+    except (OSError, ValueError, IndexError):
+        pass
+    _DTYPE_CACHE[key] = dt
+    return dt
+
+
 def onnx_op_types(path: str) -> set[str]:
     """Operator types used by the top-level graph (ModelProto.graph(7) -> GraphProto.node(1) -> NodeProto.op_type(4))."""
     import mmap
@@ -706,6 +1301,143 @@ def onnx_op_types(path: str) -> set[str]:
     except (OSError, ValueError, IndexError):
         pass
     return ops
+
+
+_ONNX_DTYPES = {1: "fp32", 2: "uint8", 3: "int8", 4: "uint16", 5: "int16", 6: "int32", 7: "int64", 9: "bool", 10: "fp16",
+                11: "fp64", 12: "uint32", 13: "uint64", 16: "bf16", 17: "fp8", 18: "fp8", 19: "fp8", 20: "fp8"}
+_INFO_CACHE: dict = {}
+
+
+def onnx_info(path: str) -> dict:
+    """What the model file itself is, read straight from the protobuf (no onnx package):
+      weights   dominant weight precision by element count: fp32 / fp16 / bf16 / int8 / "fp16 + fp32" (mixed)
+      dtype_in / dtype_out   precision of the graph input / output tensors
+      in_ch / out_ch         channels of the graph input / output (None when dynamic)
+      unshuffle              pixel-unshuffle factor used inside the network (0 = none): a SpaceToDepth node, or a first
+                             convolution that takes 3*f*f channels while the graph input has 3
+    Layout: GraphProto.node(1){input(1) output(2) op_type(4) attribute(5){name(1) i(3)}}, initializer(5){dims(1)
+    data_type(2) name(8)}, input(11) / output(12) = ValueInfoProto{name(1) type(2)} -> tensor_type(1){elem_type(1)
+    shape(2)}."""
+    import mmap
+    try:
+        key = (path, os.path.getsize(path), os.path.getmtime(path))
+    except OSError:
+        return {}
+    if key in _INFO_CACHE:
+        return _INFO_CACHE[key]
+    info: dict = {}
+
+    def varints(buf, span):                      # a repeated int64 field, packed or not
+        out = []
+        for f, w, v in _pb_fields(buf, *span):
+            out.append(v)
+        return out
+
+    def value_info(buf, span):                   # -> (name, elem_type, shape list)
+        name, et, shape = b"", None, None
+        for f2, sp2 in _pb_blobs(buf, *span):
+            if f2 == 1:
+                name = bytes(buf[sp2[0]:sp2[1]])
+            elif f2 == 2:
+                for f3, sp3 in _pb_blobs(buf, *sp2):
+                    if f3 != 1:
+                        continue
+                    for f4, w4, v4 in _pb_fields(buf, *sp3):
+                        if f4 == 1 and w4 == 0:
+                            et = v4
+                        elif f4 == 2 and w4 == 2:
+                            shape = []
+                            for f5, sp5 in _pb_blobs(buf, *v4):
+                                if f5 == 1:
+                                    shape.append(next((x for f6, w6, x in _pb_fields(buf, *sp5) if f6 == 1 and w6 == 0), None))
+        return name, et, shape
+
+    try:
+        with open(path, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as buf:
+            graph = next((span for fn, span in _pb_blobs(buf, 0, len(buf)) if fn == 7), None)
+            if graph is None:
+                return {}
+            inits, counts = {}, {}
+            nodes, ins, outs, space = [], [], [], 0
+            for fn, span in _pb_blobs(buf, *graph):
+                if fn == 5:
+                    name, dt, dims = b"", None, []
+                    for f2, w2, v2 in _pb_fields(buf, *span):
+                        if f2 == 8 and w2 == 2:
+                            name = bytes(buf[v2[0]:v2[1]])
+                        elif f2 == 2 and w2 == 0:
+                            dt = v2
+                        elif f2 == 1:
+                            if w2 == 0:
+                                dims.append(v2)
+                            else:                                   # packed repeated int64
+                                j = v2[0]
+                                while j < v2[1]:
+                                    d, j = _pb_varint(buf, j)
+                                    dims.append(d)
+                    inits[name] = dims
+                    n = 1
+                    for d in dims:
+                        n *= max(d, 1)
+                    kind = _ONNX_DTYPES.get(dt)
+                    if kind and kind not in ("int64", "int32", "bool", "uint8") and n >= 16:
+                        counts[kind] = counts.get(kind, 0) + n
+                    elif kind in ("uint8",) and n >= 16:
+                        counts["int8"] = counts.get("int8", 0) + n
+                elif fn == 1:
+                    nodes.append(span)
+                elif fn == 11:
+                    ins.append(span)
+                elif fn == 12:
+                    outs.append(span)
+            real_in = [value_info(buf, sp) for sp in ins]
+            real_in = [v for v in real_in if v[0] not in inits]
+            out_v = [value_info(buf, sp) for sp in outs]
+            if real_in:
+                info["dtype_in"] = _ONNX_DTYPES.get(real_in[0][1])
+                shp = real_in[0][2]
+                info["in_ch"] = shp[1] if shp and len(shp) == 4 else None
+            if out_v:
+                info["dtype_out"] = _ONNX_DTYPES.get(out_v[0][1])
+                shp = out_v[0][2]
+                info["out_ch"] = shp[1] if shp and len(shp) == 4 else None
+            if counts:
+                tot = sum(counts.values())
+                top = sorted(counts.items(), key=lambda kv: -kv[1])
+                info["weights"] = top[0][0] if len(top) == 1 or top[1][1] < 0.1 * tot else " + ".join(k for k, _ in top[:2])
+            unshuffle, seen_conv = 0, False
+            for span in nodes:
+                op, node_in, block = "", [], 0
+                for f2, w2, v2 in _pb_fields(buf, *span):
+                    if f2 == 4 and w2 == 2:
+                        op = bytes(buf[v2[0]:v2[1]]).decode("ascii", "replace")
+                    elif f2 == 1 and w2 == 2:
+                        node_in.append(bytes(buf[v2[0]:v2[1]]))
+                    elif f2 == 5 and w2 == 2:                       # attribute
+                        aname, ai = b"", 0
+                        for f3, w3, v3 in _pb_fields(buf, *v2):
+                            if f3 == 1 and w3 == 2:
+                                aname = bytes(buf[v3[0]:v3[1]])
+                            elif f3 == 3 and w3 == 0:
+                                ai = v3
+                        if aname == b"blocksize":
+                            block = ai
+                if op == "SpaceToDepth" and block > 1 and not unshuffle:
+                    unshuffle = block
+                if op == "Conv" and not seen_conv and len(node_in) > 1:
+                    seen_conv = True
+                    dims = inits.get(node_in[1])
+                    cin = info.get("in_ch")
+                    if dims and len(dims) == 4 and not unshuffle and cin and dims[1] > cin and dims[1] % cin == 0:
+                        r = dims[1] // cin
+                        f_ = int(round(r ** 0.5))
+                        if f_ * f_ == r and f_ > 1:
+                            unshuffle = f_
+            info["unshuffle"] = unshuffle
+    except (OSError, ValueError, IndexError):
+        return {}
+    _INFO_CACHE[key] = info
+    return info
 
 
 # Ops the NCNN backend's built-in ONNX converter rejects ("Shape/Mod not supported yet"). They show up in models
@@ -764,43 +1496,73 @@ def onnx_input_name(path: str) -> str | None:
     return name
 
 
-def build_script(cfg: dict, input_path: str, mode: str = "encode", frame: int = 0) -> str:
+def build_script(cfg: dict, input_path: str, mode: str = "encode", frame: int = 0, stage: str | None = None,
+                 count: int = 1) -> str:
     """
     mode:
       encode      - full pipeline, for encoding / benchmarking
       preview_out - full pipeline, single frame at `frame` (render with vspipe -s 0 -e 0)
-      preview_src - source (+ pre filters) only, single frame
+      (both preview modes render `count` consecutive frames starting at `frame`; count 1 = one frame)
+      preview_src - source (+ pre filters) only, single frame. With NO model chosen it is the untouched source, so the
+                    comparison against preview_out shows what the filter chain does (otherwise both sides would
+                    already carry the pre filters and look identical)
+    stage (benchmarks only): stop the pipeline early to time one part of it - "decode" (source only), "pre" (+ pre
+      filters), "model1" / "model2" ... (+ up to and including that model), None / "full" (everything).
     The script reads an optional `report` variable (vspipe -a report=<path>) and writes a JSON file with
     clip info so the runner knows frames/fps/matrix before it starts ffmpeg.
     """
     cfg = _merge_cfg(cfg)
-    m = cfg["model"]
+    pre_f, steps, post_f, has_model = split_chain(cfg)
+    partial = bool(stage) and stage != "full"
+    if partial:
+        post_f = []
+        if stage == "decode":
+            pre_f, steps = [], []
+        elif stage == "pre":
+            steps = []
+        elif stage.startswith("model"):
+            keep, seen = [], 0
+            for kind, it in steps:
+                if kind == "model":
+                    seen += 1
+                    if seen > int(stage[5:]):
+                        break
+                keep.append((kind, it))
+            steps = keep
     o = cfg["output"]
     src = cfg["source"]
     bits = int(o.get("bits", 10))
-    backend = BACKEND_BY_ID.get(m.get("backend"), BACKENDS[0])
-    use_model = mode != "preview_src" and bool(m.get("path"))
 
     L: list[str] = [HEADER]
+    L.append(f"sys.path.insert(0, {str(BASE / 'vsfuncs')!r})   # helper modules shipped with the UI (chromableeding.py)")
     if int(cfg.get("threads") or 0) > 0:
         L.append(f"core.num_threads = {int(cfg['threads'])}")
     L += [SOURCE_LOADER, MATRIX_HELPER]
-    L.append(f"clip = _load({input_path!r}, {src.get('plugin', 'bestsource')!r})")
+    L.append(f"_SRC_PREFER = {src.get('plugin', 'bestsource')!r}")
+    L.append(f"clip = _load({input_path!r}, _SRC_PREFER)")
+    L.append("original = clip      # the untouched source, for Custom code filters")
     L.append("_src_w, _src_h, _src_fps = clip.width, clip.height, (clip.fps_num, clip.fps_den)")
     L.append(f"_MX = _matrix(clip, {src.get('matrix', 'auto')!r})")
     L.append("")
 
     L.append("# ===== PRE filters =====")
-    for item in cfg.get("pre", []):
-        code = render_filter(item)
-        if code:
-            L.append(code)
+    if mode == "preview_src" and not has_model:
+        L.append("# (no model chosen: the source preview is shown untouched, so it can be compared with the filtered output)")
+    else:
+        for item in pre_f:
+            code = render_filter(item)
+            if code:
+                L.append(code)
+    L.append("_pre_w, _pre_h = clip.width, clip.height      # size entering the upscale model (Auto crop's automatic scale)")
     L.append("")
 
-    if use_model:
-        L.append("# ===== Upscale model =====")
-        L.append("import vsmlrt")
-        L.append(BACKEND_HELPER)
+    def emit_model(m, first, n):
+        L.append("# ===== Upscale model" + (f" {n}" if n > 1 else "") + " =====")
+        if first:
+            L.append("import vsmlrt")
+            L.append(BACKEND_HELPER)
+        L.append("_pre_w, _pre_h = clip.width, clip.height      # size entering this upscale model (Auto crop's automatic scale)")
+        backend = BACKEND_BY_ID.get(m.get("backend"), BACKENDS[0])
         bp = dict((m.get("backend_params") or {}).get(backend["id"], {}))
         kw = {}
         for p in backend["params"]:
@@ -812,6 +1574,15 @@ def build_script(cfg: dict, input_path: str, mode: str = "encode", frame: int = 
         tile = int(m.get("tile") or 0)
         overlap = int(m.get("overlap") or 0)
         rgb_fmt = "vs.RGBH" if m.get("io_format") == "RGBH" else "vs.RGBS"
+        # The plugin wants the clip in the precision the ONNX input actually has: a model saved in FP16 needs RGBH
+        # ("the onnx requires input to be of type fp16"), and an FP32 model run without the FP16 option needs RGBS.
+        _dt = onnx_input_dtype(str(m["path"]))
+        if _dt == 10 and rgb_fmt != "vs.RGBH":
+            rgb_fmt = "vs.RGBH"
+            L.append("# model input is FP16 (saved as an FP16 model): feeding it half-float RGB (RGBH)")
+        elif _dt == 1 and rgb_fmt == "vs.RGBH" and kw.get("fp16") != "True":
+            rgb_fmt = "vs.RGBS"
+            L.append("# model input is FP32 and the backend FP16 option is off: feeding it single-float RGB (RGBS)")
         L.append(f"_backend_obj = _backend({backend['cls']!r}, {kwargs})")
         L.append("if clip.format.color_family != vs.RGB:")
         L.append(f"    clip = core.resize.Bicubic(clip, format={rgb_fmt}, matrix_in_s=_MX)")
@@ -837,15 +1608,39 @@ def build_script(cfg: dict, input_path: str, mode: str = "encode", frame: int = 
         in_name = onnx_input_name(model_path)
         in_arg = f", input_name={in_name!r}" if in_name else ""
         if force_rebuild and backend["id"] == "migx":
-            L.append(MXR_HELPER)
+            if first:
+                L.append(MXR_HELPER)
             L.append(f"_drop_mxr({model_path!r}, {f'({tile}, {tile})' if tile > 0 else '(clip.width, clip.height)'}, _backend_obj)")
-        if tile > 0:
-            L.append(f"clip = vsmlrt.inference({src_arg}, {model_path!r}, overlap=({overlap}, {overlap}), "
-                     f"tilesize=({tile}, {tile}), backend=_backend_obj{in_arg})")
+        tile_arg = f"overlap=({overlap}, {overlap}), tilesize=({tile}, {tile}), " if tile > 0 else ""
+        call = f"vsmlrt.inference({src_arg}, {model_path!r}, {tile_arg}backend=@@B@@{in_arg})"
+        if backend["id"] == "dml" and kw.get("fp16") == "True":
+            # DirectML sometimes cannot build a model in FP16 ("DmlGraphFusionHelper ... 80070057 The parameter is
+            # incorrect", seen with Gelu/LayerNorm/flow-warp video models). Try once more in FP32 before giving up.
+            kw32 = dict(kw, fp16="False")
+            kwargs32 = ", ".join(f"{k}={v}" for k, v in kw32.items())
+            L.append("try:")
+            L.append(f"    clip = {call.replace('@@B@@', '_backend_obj')}")
+            L.append("except vs.Error as _dml_err:")
+            L.append("    if 'Dml' not in str(_dml_err) and 'CreateSessionFromArray' not in str(_dml_err):")
+            L.append("        raise")
+            L.append("    _log('[vsgen] DirectML could not initialise the model in FP16 - retrying in FP32')")
+            L.append(f"    _backend_obj = _backend({backend['cls']!r}, {kwargs32})")
+            L.append(f"    clip = {call.replace('@@B@@', '_backend_obj')}")
         else:
-            L.append(f"clip = vsmlrt.inference({src_arg}, {model_path!r}, backend=_backend_obj{in_arg})")
+            L.append(f"clip = {call.replace('@@B@@', '_backend_obj')}")
         L.append("")
 
+
+    if mode != "preview_src":
+        _k = 0
+        for _kind, _it in steps:
+            if _kind == "filter":
+                _code = render_filter(_it)
+                if _code:
+                    L.append(_code)
+            else:
+                _k += 1
+                emit_model(_it, _k == 1, _k)
     # Back to the output format (+ optional final resize in one zimg call)
     L.append("# ===== Output conversion =====")
     yuv = "vs.YUV420P10" if bits == 10 else "vs.YUV420P8"
@@ -860,25 +1655,30 @@ def build_script(cfg: dict, input_path: str, mode: str = "encode", frame: int = 
         L.append(f"_ow = int(round(_src_w * {float(o['scale'])!r} / 2.0)) * 2")
         L.append(f"_oh = int(round(_src_h * {float(o['scale'])!r} / 2.0)) * 2")
         size_expr = ", width=_ow, height=_oh"
-    if mode == "preview_src":
-        L.append("pass  # source preview: no conversion")
+    if mode == "preview_src" or partial:
+        L.append("pass  # no conversion (source preview / partial benchmark stage)")
     else:
         # Always convert to the chosen output format, even with no model selected (lets you test
-        # a filter chain on its own). If the clip is still YUV, matrix_s is harmless.
-        L.append(f"clip = getattr(core.resize, {kernel!r})(clip, format={yuv}, matrix_s=_MX, "
+        # a filter chain on its own). matrix_in_s is set too: Bifrost/DotKill-style filters leave _Matrix unspecified (2), and a YUV->YUV convert
+        # with only matrix_s then fails with 'no path between colorspaces (2/2/2 => 5/2/2)'. It is ignored for RGB input.
+        L.append(f"clip = getattr(core.resize, {kernel!r})(clip, format={yuv}, matrix_s=_MX, matrix_in_s=_MX, "
                  f"range_s='limited', dither_type='error_diffusion'{size_expr})")
     L.append("")
 
     if mode != "preview_src":
         L.append("# ===== POST filters =====")
-        for item in cfg.get("post", []):
+        for item in post_f:
             code = render_filter(item)
             if code:
                 L.append(code)
         L.append("")
 
     if mode in ("preview_out", "preview_src"):
-        L.append(f"clip = clip[min({int(frame)}, clip.num_frames - 1)]")
+        if int(count) > 1:
+            L.append(f"_pv0 = min({int(frame)}, clip.num_frames - 1)")
+            L.append(f"clip = clip[_pv0:_pv0 + {int(count)}]")
+        else:
+            L.append(f"clip = clip[min({int(frame)}, clip.num_frames - 1)]")
         L.append("")
 
     L.append('''\
@@ -891,6 +1691,45 @@ if _rep:
 clip.set_output()''')
     return "\n".join(L) + "\n"
 
+
+# --------------------------------------------------------------------------------------
+# Conditional parameters: a param with "show" is only displayed in the UI while the other params it names have one of
+# the listed values (all keys must match). {"gt": n} / {"ne": [...]} are also understood. Display only: the value is
+# still saved and passed to the filter code.
+# --------------------------------------------------------------------------------------
+_SHOW = {
+    "autocrop": {
+        "scale": {"mode": ["Source size x scale"]},
+        "box": {"mode": ["Size / box"]},
+        "bw": {"mode": ["Size / box"], "box": ["custom"]},
+        "bh": {"mode": ["Size / box"], "box": ["custom"]},
+        "value": {"mode": ["Height only", "Width only", "Percent"]},
+        "arw": {"mode": ["Aspect ratio"]},
+        "arh": {"mode": ["Aspect ratio"]},
+    },
+    "resizefit": {
+        "value": {"mode": ["Height", "Width", "Percent"]},
+        "box": {"mode": ["Fit in box"]},
+        "bw": {"mode": ["Fit in box"], "box": ["custom"]},
+        "bh": {"mode": ["Fit in box"], "box": ["custom"]},
+        "pad": {"mode": ["Fit in box"]},
+    },
+    "dotkill": {
+        "iterations": {"mode": ["S (spatial)"]},
+        "offset": {"mode": ["T (spatio-temporal)", "Z (pseudo-spatial)"]},
+        "order": {"mode": ["T (spatio-temporal)", "Z (pseudo-spatial)"]},
+        "dupthresh": {"mode": ["T (spatio-temporal)"]},
+        "tratio": {"mode": ["T (spatio-temporal)"]},
+        "show": {"mode": ["T (spatio-temporal)"]},
+    },
+    "colorselect": {"hue_c": {"target": ["Custom hue"]}},
+    "selur_td2": {"postsigma": {"postfft": {"gt": 0}}},
+    "temporalfix_model": {"num_streams": {"backend": ["tensorrt"]}},
+}
+for _fid, _rules in _SHOW.items():
+    for _p in FILTERS.get(_fid, {}).get("params", []):
+        if _p["key"] in _rules:
+            _p["show"] = _rules[_p["key"]]
 
 # --------------------------------------------------------------------------------------
 # ffmpeg
@@ -971,6 +1810,15 @@ def build_ffmpeg(cfg: dict, ffmpeg: str, source_file: str, out_file: str, matrix
     return cmd
 
 
+def build_preview_video_ffmpeg(ffmpeg: str, out_mp4: str, matrix: str) -> list[str]:
+    """Short, near-lossless H.264 clip for the in-browser player (8-bit 4:2:0, even size, frame rate from the y4m header)."""
+    m = SWS_MATRIX.get(matrix, "bt709")
+    return [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-f", "yuv4mpegpipe", "-i", "-",
+            "-vf", f"scale=trunc(iw/2)*2:trunc(ih/2)*2:in_color_matrix={m}:in_range=tv:out_color_matrix={m}:out_range=tv,format=yuv420p",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "10", "-g", "12", "-pix_fmt", "yuv420p",
+            "-colorspace", {"bt601": "smpte170m"}.get(m, m), "-an", "-movflags", "+faststart", out_mp4]
+
+
 def build_preview_ffmpeg(ffmpeg: str, out_png: str, matrix: str) -> list[str]:
     m = SWS_MATRIX.get(matrix, "bt709")
     return [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-f", "yuv4mpegpipe", "-i", "-",
@@ -986,6 +1834,10 @@ core = vs.core
 for _p in filter(None, os.environ.get("VSU_PYPATH", "").split(os.pathsep)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
+for _p in filter(None, os.environ.get("VSU_PYPATH", "").split(os.pathsep)):
+    _d = os.path.join(_p, "selur_hybrid")
+    if os.path.isdir(_d) and _d not in sys.path:
+        sys.path.append(_d)
 
 # Plugins the UI installed: load them explicitly in case this VapourSynth build does not autoload that folder.
 _pd = os.environ.get("VSU_PLUGDIR")
@@ -1007,7 +1859,8 @@ try:
 except Exception:
     res["vs_version"] = "unknown"
 res["pymods"] = {m: (importlib.util.find_spec(m) is not None) for m in
-                 ("vsmlrt", "havsfunc", "mvsfunc", "vstools", "vsdenoise", "vs_temporalfix", "onnx", "numpy")}
+                 ("vsmlrt", "havsfunc", "mvsfunc", "vstools", "vsdenoise", "vs_temporalfix", "onnx", "numpy",
+                  "degrain", "dehalo", "dering", "deblock")}
 res["backends"] = []
 res["vsmlrt_path"] = None
 try:

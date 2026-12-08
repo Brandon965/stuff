@@ -12,6 +12,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -19,9 +20,16 @@ import time
 import uuid
 from pathlib import Path
 
-from flask import Flask, abort, jsonify, request, send_from_directory
+import hashlib
 
+from flask import Flask, Response, abort, jsonify, request, send_from_directory
+
+import consolelog
+import estimate
 import installer
+import pkgsearch
+import qutil
+
 import vsgen
 
 BASE = Path(__file__).parent.resolve()
@@ -29,11 +37,13 @@ DATA = BASE / "data"
 JOBS_DIR = DATA / "jobs"
 SETTINGS_FILE = DATA / "settings.json"
 PRESETS_FILE = DATA / "presets.json"
+MODEL_META_FILE = DATA / "model_meta.json"     # tags / notes / favourite / last used per model file
+SPEED = estimate.SpeedStore(DATA / "speed.json")
 for d in (DATA, JOBS_DIR, BASE / "models"):
     d.mkdir(parents=True, exist_ok=True)
 
 IS_WIN = os.name == "nt"
-NOWIN = {"creationflags": 0x08000000} if IS_WIN else {}  # CREATE_NO_WINDOW
+NOWIN = {"creationflags": 0x08000000} if IS_WIN else {"start_new_session": True}  # Windows: no console window; POSIX: own process group so cancel can kill children too
 
 app = Flask(__name__, static_folder=str(BASE / "static"), static_url_path="/static")
 app.config["MAX_CONTENT_LENGTH"] = 4 * 1024 ** 3  # model uploads
@@ -46,9 +56,10 @@ DEFAULT_SETTINGS = {
     "ffmpeg": "ffmpeg",
     "models_dirs": [str(BASE / "models")],
     "output_dir": "",              # empty = next to the source file
-    "output_suffix": " [upscaled]",
+    "output_suffix": "",
     "extra_path": "",              # one directory per line, prepended to PATH (e.g. HIP/MIGraphX bin)
     "extra_env": "",               # KEY=VALUE per line (e.g. ROCM_PATH=..., HSA_OVERRIDE_GFX_VERSION=...)
+    "compare_mode": "slider",      # preview comparison: "slider" (drag a divider) or "click" (click to switch A/B)
 }
 _lock = threading.RLock()
 
@@ -69,6 +80,8 @@ def save_json(path: Path, data) -> None:
 def get_settings() -> dict:
     s = dict(DEFAULT_SETTINGS)
     s.update(load_json(SETTINGS_FILE, {}))
+    if s.get("output_suffix") == " [upscaled]":     # the old default: names are now <name>_<model>
+        s["output_suffix"] = ""
     return s
 
 
@@ -159,6 +172,7 @@ def _ncnn_unsupported(p: Path) -> list[str]:
 
 def scan_models() -> list[dict]:
     out, seen = [], set()
+    meta = load_json(MODEL_META_FILE, {})
     for d in get_settings()["models_dirs"]:
         root = Path(d)
         if not root.is_dir():
@@ -172,7 +186,8 @@ def scan_models() -> list[dict]:
             scale = int(m.group(1) or m.group(2)) if m else None
             out.append({"path": rp, "name": p.stem, "rel": str(p.relative_to(root)),
                         "size_mb": round(p.stat().st_size / 1048576, 1), "scale_hint": scale,
-                        "ncnn_unsupported": _ncnn_unsupported(p)})
+                        "ncnn_unsupported": _ncnn_unsupported(p), "info": vsgen.onnx_info(rp),
+                        "meta": meta.get(rp, {})})
     return out
 
 
@@ -197,28 +212,32 @@ class Job:
         self.error = None
         self.cancel = threading.Event()
         self.procs: list[subprocess.Popen] = []
+        self.paused = False
 
     def logline(self, s: str) -> None:
         self.log.append(s.rstrip())
+        consolelog.add("upscale", f"[{self.name}] {s}" if getattr(self, "name", None) else s)
 
     def summary(self) -> dict:
         eta = None
         p = self.progress
         if self.status == "running" and p["fps"] > 0 and p["total"] > p["frame"]:
             eta = (p["total"] - p["frame"]) / p["fps"]
-        m = self.cfg.get("model", {})
+        m = vsgen.first_model(self.cfg) or {}
         return {
             "id": self.id, "kind": self.kind, "status": self.status, "input": self.input,
             "name": Path(self.input).name, "output": self.output, "progress": p, "eta": eta,
             "error": self.error, "result": self.result, "created": self.created,
             "started": self.started, "finished": self.finished,
-            "model": Path(m.get("path", "")).stem, "backend": m.get("backend"),
+            "model": vsgen.model_label(self.cfg) or "", "backend": m.get("backend"),
+            "paused": self.paused, "qpos": (QUEUE.index(self.id) if self.id in QUEUE else None),
         }
 
 
 JOBS: dict[str, Job] = {}
 QUEUE: collections.deque[str] = collections.deque()
 QCOND = threading.Condition()
+QSTATE = {"paused": False}      # True: queued encode jobs wait (previews and benchmarks still run)
 
 PROGRESS_RE = re.compile(r"Frame:\s*(\d+)/(\d+)(?:\s*\(([\d.]+)\s*fps\))?")
 DONE_RE = re.compile(r"Output\s+(\d+)\s+frames\s+in\s+([\d.]+)\s+seconds\s+\(([\d.]+)\s+fps\)")
@@ -266,15 +285,40 @@ def kill_job_procs(job: Job) -> None:
                 if IS_WIN:
                     subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True, **NOWIN)
                 else:
-                    p.kill()
+                    try:
+                        os.killpg(p.pid, signal.SIGKILL)   # whole process group (vspipe + anything it spawned)
+                    except Exception:
+                        p.kill()
             except Exception:
                 pass
+
+
+def set_paused(job: Job, paused: bool) -> bool:
+    """Suspend / resume the job's processes (vspipe + ffmpeg). Windows: NtSuspendProcess, elsewhere SIGSTOP/SIGCONT."""
+    ok = False
+    for p in job.procs:
+        if p.poll() is not None:
+            continue
+        try:
+            if IS_WIN:
+                import ctypes
+                fn = ctypes.windll.ntdll.NtSuspendProcess if paused else ctypes.windll.ntdll.NtResumeProcess
+                fn(ctypes.c_void_p(int(p._handle)))
+            else:
+                os.killpg(p.pid, signal.SIGSTOP if paused else signal.SIGCONT)
+            ok = True
+        except Exception as e:  # noqa: BLE001
+            job.logline(f"[pause] {e}")
+    job.paused = paused and ok
+    job.logline("[pause] paused - processes suspended" if job.paused else "[pause] resumed")
+    return ok
 
 
 def wait_for_report(job: Job, vs_proc: subprocess.Popen, report: Path) -> dict | None:
     """The script writes `report` as soon as it has been evaluated (after any MIGX compile)."""
     while True:
         if job.cancel.is_set():
+            kill_job_procs(job)
             return None
         if report.exists() and report.stat().st_size > 0:
             time.sleep(0.05)
@@ -287,15 +331,161 @@ def wait_for_report(job: Job, vs_proc: subprocess.Popen, report: Path) -> dict |
         time.sleep(0.2)
 
 
+def _safe_name(x: str) -> str:
+    """Strip characters that are illegal in Windows/Linux file names."""
+    return re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", x).strip().rstrip(".")
+
+
 def out_path_for(job: Job, container: str) -> Path:
+    """<source name><suffix>_<model name>.<container>. The model name is always appended as _ModelName; put {model}
+    in the suffix to place it yourself. A run without a model (filters only) gets _filtered instead."""
     s = get_settings()
     src = Path(job.input)
     folder = Path(s["output_dir"]) if s["output_dir"].strip() else src.parent
     folder.mkdir(parents=True, exist_ok=True)
-    out = folder / f"{src.stem}{s['output_suffix']}.{container}"
-    if out.resolve() == src.resolve():
-        out = folder / f"{src.stem} [upscaled].{container}"
+
+    model = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", vsgen.model_label(job.cfg) or "").strip(" .")[:80]
+    suffix = s["output_suffix"]
+    if "{model}" in suffix:
+        suffix = suffix.replace("{model}", model or "filtered")
+    else:
+        suffix = f"{suffix}_{model or 'filtered'}"
+    out = folder / f"{src.stem}{suffix}.{container}"
+    if out.resolve() == src.resolve():                # never overwrite the source
+        out = folder / f"{src.stem}_{model or 'filtered'}.{container}"
     return out
+
+
+def exit_hint(rc: int | None) -> str:
+    """Readable vspipe/ffmpeg exit status. A crash inside a GPU runtime prints nothing, so say what the code means."""
+    if rc is None or rc == 0:
+        return ""
+    u = rc & 0xFFFFFFFF
+    known = {
+        0xC0000005: "access violation (the process crashed inside a plugin or GPU driver)",
+        0xC0000409: "fast-fail / stack buffer overrun (a crash inside a plugin or runtime)",
+        0xC000001D: "illegal instruction (a plugin needs a CPU feature, e.g. AVX2/AVX-512, this CPU lacks)",
+        0xC0000017: "out of memory",
+        0xC00000FD: "stack overflow",
+        0xC0000135: "a required DLL was not found",
+        0xC0000142: "a DLL failed to initialise",
+        0x887A0005: "DirectX: GPU device removed (driver reset)",
+        0x887A0006: "DirectX: GPU hung and was reset (TDR) - the model/tile is too heavy for one dispatch",
+        0x887A0007: "DirectX: GPU device reset",
+        0x8007000E: "out of memory (E_OUTOFMEMORY)",
+    }
+    return f"exit code 0x{u:08X}" + (f" = {known[u]}" if u in known else "")
+
+
+def run_range_preview(job, spawn_vspipe, wait_for_report, env, ffmpeg, jobdir, started, frame, count):
+    """Preview of `count` consecutive frames: the source side and the result side each become a short MP4 (played and
+    compared in the browser) plus a PNG of the first frame (so the still-image compare modes keep working)."""
+    for tag, mode in (("src", "preview_src"), ("out", "preview_out")):
+        mp4, png = jobdir / f"{tag}.mp4", jobdir / f"{tag}.png"
+        mp4.unlink(missing_ok=True)
+        png.unlink(missing_ok=True)
+        p, report, t = spawn_vspipe(mode, tag, ["-c", "y4m"], "-", frame=frame, count=count)
+        info = wait_for_report(job, p, report)
+        if not info:
+            p.wait()
+            t.join(2)
+            if job.cancel.is_set():
+                return
+            h = exit_hint(p.returncode)
+            if h:
+                job.logline("[vspipe] " + h)
+            raise RuntimeError(f"vspipe failed while rendering the {tag} range" + (f" ({h})" if h else "") + " - see log")
+        job.progress["total"] = int(info["frames"]) * 2
+        if tag == "out":
+            job.progress["frame"] = int(info["frames"])
+        fcmd = vsgen.build_preview_video_ffmpeg(ffmpeg, str(mp4), info["matrix"])
+        f = subprocess.Popen(fcmd, stdin=p.stdout, stderr=subprocess.PIPE, env=env, **NOWIN)
+        job.procs.append(f)
+        p.stdout.close()
+        ft = pump_stderr(job, f, "ffmpeg")
+        f.wait()
+        p.wait()
+        t.join(2)
+        ft.join(2)
+        if job.cancel.is_set():
+            return
+        if not mp4.exists() or mp4.stat().st_size == 0:
+            h = exit_hint(p.returncode) or exit_hint(f.returncode)
+            raise RuntimeError(f"preview {tag} range failed" + (f" ({h})" if h else "") + " - see log")
+        subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", str(mp4), "-frames:v", "1", str(png)],
+                       env=env, timeout=120, **NOWIN)
+        job.result[f"{tag}_size"] = f"{info['width']}x{info['height']}"
+        job.result[f"{tag}_img"] = f"/api/jobs/{job.id}/file/{tag}.png"
+        job.result[f"{tag}_video"] = f"/api/jobs/{job.id}/file/{tag}.mp4"
+        job.result["frames"] = int(info["frames"])
+        job.result["fps"] = info["fps_num"] / max(info["fps_den"], 1)
+        job.result["init_seconds"] = round(time.time() - started, 1)
+
+
+def run_stage_bench(job, spawn_vspipe, wait_for_report, env, ffmpeg, jobdir, started) -> None:
+    """Speed check: time decode, pre filters, each model, convert + post filters and the encoder one after another.
+    Every stage includes the ones before it, so a stage's own cost is the difference to its neighbour."""
+    n = max(10, int(job.extra.get("frames", 120)))
+    stages = vsgen.bench_stages(job.cfg)
+    results: list[dict] = []
+    job.result["stages"] = results
+    job.result["total_stages"] = len(stages) + 1
+    for sid, label in stages:
+        if job.cancel.is_set():
+            return
+        job.result["stage_now"] = label
+        job.result.pop("fps", None)
+        job.progress.update(frame=0, total=n, fps=0.0)
+        p, report, t = spawn_vspipe("encode", "bench_" + sid, ["-e", str(n - 1)], ".", stage=sid)
+        info = wait_for_report(job, p, report)
+        p.wait()
+        t.join(2)
+        if job.cancel.is_set():
+            return
+        if p.returncode != 0 or not info:
+            h = exit_hint(p.returncode)
+            raise RuntimeError(f"stage '{label}' failed" + (f" ({h})" if h else "") + " - see log")
+        results.append({"id": sid, "label": label, "fps": job.result.get("fps"), "out": f"{info['width']}x{info['height']}"})
+        job.result["out_size"] = f"{info['width']}x{info['height']}"
+        job.result["src_size"] = f"{info['src_width']}x{info['src_height']}"
+    # encoder: the whole pipeline into the real ffmpeg command (audio / subtitles left out), result thrown away
+    job.result["stage_now"] = "Encode"
+    job.result.pop("fps", None)
+    cfg = json.loads(json.dumps(job.cfg))
+    cfg.setdefault("encode", {}).update({"audio": "none", "subs": "none", "extra": cfg.get("encode", {}).get("extra", "")})
+    p, report, t = spawn_vspipe("encode", "bench_encode", ["-c", "y4m", "-e", str(n - 1)], "-")
+    info = wait_for_report(job, p, report)
+    if not info:
+        p.wait()
+        t.join(2)
+        if job.cancel.is_set():
+            return
+        raise RuntimeError("encode stage failed before producing video - see log")
+    tmp = jobdir / ("bench_encode." + vsgen.effective_container(cfg))
+    fcmd = vsgen.build_ffmpeg(cfg, ffmpeg, job.input, str(tmp), info["matrix"])
+    job.logline("$ " + " ".join(f'"{c}"' if " " in c else c for c in fcmd))
+    f = subprocess.Popen(fcmd, stdin=p.stdout, stderr=subprocess.PIPE, env=env, **NOWIN)
+    job.procs.append(f)
+    p.stdout.close()
+    ft = pump_stderr(job, f, "ffmpeg")
+    f.wait()
+    if f.returncode != 0 and p.poll() is None:
+        kill_job_procs(job)
+    p.wait()
+    t.join(2)
+    ft.join(2)
+    tmp.unlink(missing_ok=True)
+    if job.cancel.is_set():
+        return
+    if p.returncode != 0 or f.returncode != 0:
+        raise RuntimeError("encode stage failed - see log")
+    results.append({"id": "encode", "label": "Encode (incl. everything before it)", "fps": job.result.get("fps"), "out": f"{info['width']}x{info['height']}"})
+    job.result["stage_now"] = ""
+    job.result["fps"] = results[-1]["fps"]
+    # remember the end-to-end speed for the time estimate
+    sw, sh = (int(x) for x in job.result["src_size"].split("x"))
+    SPEED.record(estimate.signature(vsgen._merge_cfg(job.cfg), sw, sh), results[-1]["fps"], "bench")
+    job.result["init_seconds"] = round(time.time() - started, 1)
 
 
 def run_job(job: Job) -> None:
@@ -308,11 +498,12 @@ def run_job(job: Job) -> None:
     jobdir.mkdir(parents=True, exist_ok=True)
     started = time.time()
 
-    def spawn_vspipe(mode: str, tag: str, extra_args: list[str], outfile: str, frame: int = 0):
+    def spawn_vspipe(mode: str, tag: str, extra_args: list[str], outfile: str, frame: int = 0, stage: str | None = None,
+                     count: int = 1):
         script = jobdir / f"{tag}.vpy"
         report = jobdir / f"{tag}.json"
         report.unlink(missing_ok=True)
-        script.write_text(vsgen.build_script(job.cfg, job.input, mode=mode, frame=frame), encoding="utf-8")
+        script.write_text(vsgen.build_script(job.cfg, job.input, mode=mode, frame=frame, stage=stage, count=count), encoding="utf-8")
         cmd = [vspipe, "-p", "-a", f"report={report}", *extra_args, str(script), outfile]
         job.logline("$ " + " ".join(f'"{c}"' if " " in c else c for c in cmd))
         p = subprocess.Popen(cmd, stdout=subprocess.PIPE if outfile == "-" else subprocess.DEVNULL,
@@ -321,6 +512,8 @@ def run_job(job: Job) -> None:
         return p, report, pump_stderr(job, p, "vspipe")
 
     # ---------------- benchmark ----------------
+    if job.kind == "bench" and job.extra.get("stages"):
+        return run_stage_bench(job, spawn_vspipe, wait_for_report, env, ffmpeg, jobdir, started)
     if job.kind == "bench":
         n = int(job.extra.get("frames", 120))
         p, report, t = spawn_vspipe("encode", "bench", ["-e", str(max(n - 1, 0))], ".")
@@ -334,12 +527,18 @@ def run_job(job: Job) -> None:
         if job.cancel.is_set():
             return
         if p.returncode != 0:
-            raise RuntimeError("vspipe failed (see log)")
+            h = exit_hint(p.returncode)
+            if h:
+                job.logline("[vspipe] " + h)
+            raise RuntimeError("vspipe failed" + (f" ({h})" if h else "") + " - see log")
         return
 
     # ---------------- preview ----------------
     if job.kind == "preview":
         frame = int(job.extra.get("frame", 0))
+        count = int(job.extra.get("count", 1) or 1)
+        if count > 1:
+            return run_range_preview(job, spawn_vspipe, wait_for_report, env, ffmpeg, jobdir, started, frame, count)
         for tag, mode in (("src", "preview_src"), ("out", "preview_out")):
             png = jobdir / f"{tag}.png"
             png.unlink(missing_ok=True)
@@ -350,7 +549,10 @@ def run_job(job: Job) -> None:
                 t.join(2)
                 if job.cancel.is_set():
                     return
-                raise RuntimeError(f"vspipe failed while rendering the {tag} preview (see log)")
+                h = exit_hint(p.returncode)
+                if h:
+                    job.logline("[vspipe] " + h)
+                raise RuntimeError(f"vspipe failed while rendering the {tag} preview" + (f" ({h})" if h else "") + " - see log")
             fcmd = vsgen.build_preview_ffmpeg(ffmpeg, str(png), info["matrix"])
             f = subprocess.Popen(fcmd, stdin=p.stdout, stderr=subprocess.PIPE, env=env, **NOWIN)
             job.procs.append(f)
@@ -363,7 +565,10 @@ def run_job(job: Job) -> None:
             if job.cancel.is_set():
                 return
             if not png.exists():
-                raise RuntimeError(f"preview {tag} failed (see log)")
+                h = exit_hint(p.returncode) or exit_hint(f.returncode)
+                if h:
+                    job.logline("[preview] " + h)
+                raise RuntimeError(f"preview {tag} failed" + (f" ({h})" if h else "") + " - see log")
             job.result[f"{tag}_size"] = f"{info['width']}x{info['height']}"
             job.result[f"{tag}_img"] = f"/api/jobs/{job.id}/file/{tag}.png"
             job.result["init_seconds"] = round(time.time() - started, 1)
@@ -401,24 +606,52 @@ def run_job(job: Job) -> None:
         return
     if p.returncode != 0 or f.returncode != 0 or not partial.exists():
         partial.unlink(missing_ok=True)
-        raise RuntimeError(f"encode failed (vspipe exit {p.returncode}, ffmpeg exit {f.returncode}) - see log")
+        h = exit_hint(p.returncode)
+        if h:
+            job.logline("[vspipe] " + h)
+        raise RuntimeError(f"encode failed (vspipe exit {p.returncode}, ffmpeg exit {f.returncode}" + (f"; {h}" if h else "") + ") - see log")
     partial.replace(out)
     job.result["seconds"] = round(time.time() - started, 1)
+    try:
+        if job.result.get("fps"):
+            SPEED.record(estimate.signature(vsgen._merge_cfg(job.cfg), info.get("src_width"), info.get("src_height")), job.result["fps"], "encode")
+    except Exception:       # noqa: BLE001  (speed memory is best effort)
+        pass
     job.progress["frame"] = job.progress["total"]
+
+
+def touch_models(cfg: dict) -> None:
+    """Remember which models were used last (the model library sorts by it)."""
+    try:
+        _, steps, _, _ = vsgen.split_chain(vsgen._merge_cfg(cfg))
+        meta = load_json(MODEL_META_FILE, {})
+        for kind, it in steps:
+            if kind == "model" and it.get("path"):
+                rp = str(Path(it["path"]).resolve())
+                m = meta.setdefault(rp, {})
+                m["last_used"], m["uses"] = time.time(), int(m.get("uses", 0)) + 1
+        save_json(MODEL_META_FILE, meta)
+    except Exception:       # noqa: BLE001
+        pass
 
 
 def worker() -> None:
     while True:
         with QCOND:
-            while not QUEUE:
-                QCOND.wait()
-            jid = QUEUE.popleft()
+            while True:
+                jid = qutil.pick_next(list(QUEUE), {k: j.kind for k, j in JOBS.items()}, QSTATE["paused"])
+                if jid:
+                    QUEUE.remove(jid)
+                    break
+                QCOND.wait(timeout=2)
         job = JOBS.get(jid)
         if not job or job.cancel.is_set():
             if job:
                 job.status = "cancelled"
             continue
         job.status, job.started = "running", time.time()
+        if job.kind in ("encode", "preview"):
+            touch_models(job.cfg)
         try:
             run_job(job)
             job.status = "cancelled" if job.cancel.is_set() else "done"
@@ -446,7 +679,11 @@ def enqueue(job: Job, front: bool = False) -> None:
 # --------------------------------------------------------------------------------------
 @app.get("/")
 def index():
-    return send_from_directory(app.static_folder, "index.html")
+    """index.html with ?v=<newest file time> on its css/js links so a browser never runs a stale module after an update."""
+    root = Path(app.static_folder)
+    v = int(max(f.stat().st_mtime for f in [root / "index.html", *root.glob("css/*.css"), *root.glob("js/*.js")]))
+    html = (root / "index.html").read_text(encoding="utf-8").replace("__V__", str(v))
+    return Response(html, mimetype="text/html", headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/api/state")
@@ -476,6 +713,106 @@ def api_settings():
     return jsonify({"settings": s, "env": env, "models": scan_models()})
 
 
+# --------------------------------------------------------------------------------------
+# Source timeline: video info + thumbnails for the hover preview (ffmpeg only, nothing is rendered by VapourSynth)
+# --------------------------------------------------------------------------------------
+THUMB_DIR = DATA / "thumbs"
+_thumb_slots = threading.BoundedSemaphore(3)          # hovering fast must not start dozens of ffmpeg processes
+_vinfo_cache: dict = {}
+
+
+def _video_path(raw: str) -> Path | None:
+    p = Path((raw or "").strip().strip('"'))
+    return p if p.is_file() else None
+
+
+class VInfoError(Exception):
+    def __init__(self, msg: str, code: int = 400):
+        super().__init__(msg)
+        self.code = code
+
+
+def video_info(raw: str) -> dict:
+    """Duration / frame rate / size of a source, read from `ffmpeg -i` (works without ffprobe). Raises VInfoError."""
+    p = _video_path(raw)
+    if not p:
+        raise VInfoError("File not found", 404)
+    key = (str(p), p.stat().st_mtime, p.stat().st_size)
+    if key in _vinfo_cache:
+        return _vinfo_cache[key]
+    s = get_settings()
+    ffmpeg = which(s["ffmpeg"], make_env(s))
+    if not ffmpeg:
+        raise VInfoError("ffmpeg was not found (Settings)")
+    try:
+        r = subprocess.run([ffmpeg, "-hide_banner", "-i", str(p)], capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=30, **NOWIN)
+    except Exception as e:
+        raise VInfoError(f"ffmpeg failed: {e}", 500)
+    txt = r.stderr or ""
+    m = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", txt)
+    dur = int(m[1]) * 3600 + int(m[2]) * 60 + float(m[3]) if m else 0.0
+    v = re.search(r"Stream #\d+:\d+[^\n]*?: Video:[^\n]*", txt)
+    line = v[0] if v else ""
+    fps = re.search(r"([\d.]+)\s*fps", line) or re.search(r"([\d.]+)\s*tbr", line)
+    size = re.search(r"[\s,](\d{2,5})x(\d{2,5})[\s,\[]", line)
+    if not v or dur <= 0:
+        raise VInfoError("Could not read the video's duration (is it a video file?)")
+    fpsv = float(fps[1]) if fps and float(fps[1]) > 0 else 24.0
+    info = {"duration": dur, "fps": fpsv, "frames": max(1, int(round(dur * fpsv))),
+            "width": int(size[1]) if size else None, "height": int(size[2]) if size else None}
+    _vinfo_cache[key] = info
+    return info
+
+
+@app.get("/api/vinfo")
+def api_vinfo():
+    try:
+        return jsonify(video_info(request.args.get("path", "")))
+    except VInfoError as e:
+        return jsonify({"error": str(e)}), e.code
+
+
+@app.get("/api/thumb")
+def api_thumb():
+    """A small JPEG of one source frame (width capped at 400 px). Cached on disk."""
+    p = _video_path(request.args.get("path", ""))
+    if not p:
+        abort(404)
+    try:
+        t = max(0.0, float(request.args.get("t", "0")))
+        w = max(48, min(400, int(request.args.get("w", "320"))))
+    except ValueError:
+        abort(400)
+    st = p.stat()
+    name = hashlib.sha1(f"{p}|{st.st_mtime_ns}|{st.st_size}|{t:.3f}|{w}".encode()).hexdigest() + ".jpg"
+    f = THUMB_DIR / name
+    if not f.is_file():
+        s = get_settings()
+        ffmpeg = which(s["ffmpeg"], make_env(s))
+        if not ffmpeg:
+            abort(503)
+        THUMB_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = f.with_suffix(f".{uuid.uuid4().hex[:6]}.part")
+        cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-ss", f"{t:.3f}", "-i", str(p), "-an", "-sn", "-dn",
+               "-frames:v", "1", "-vf", f"scale={w}:-2:flags=bilinear", "-q:v", "5", "-f", "mjpeg", "-y", str(tmp)]
+        with _thumb_slots:
+            try:
+                subprocess.run(cmd, capture_output=True, timeout=40, **NOWIN)
+            except Exception:
+                pass
+        if not tmp.is_file() or tmp.stat().st_size == 0:
+            tmp.unlink(missing_ok=True)
+            abort(404)
+        tmp.replace(f)
+        files = sorted(THUMB_DIR.glob("*.jpg"), key=lambda x: x.stat().st_mtime)      # keep the cache small
+        for old in files[:-1500]:
+            old.unlink(missing_ok=True)
+    resp = Response(f.read_bytes(), mimetype="image/jpeg")
+    resp.headers["Cache-Control"] = "private, max-age=86400"
+    return resp
+
+
 @app.post("/api/probe")
 def api_probe():
     return jsonify(probe_env())
@@ -500,6 +837,32 @@ def api_install():
     return jsonify({"started": started})
 
 
+@app.get("/api/pkg/search")
+def api_pkg_search():
+    pkgsearch.CACHE_DIR = installer.TOOLS / "_cache"
+    index = (request.args.get("index") or "").strip() or None
+    if index and not installer._INDEX_RE.match(index):
+        return jsonify({"error": "The extra index must be an http(s) URL."}), 400
+    try:
+        offset = max(0, int(request.args.get("offset", "0")))
+    except ValueError:
+        offset = 0
+    return jsonify(pkgsearch.search(request.args.get("q", ""), request.args.get("all") == "1", index, offset,
+                                    retry=request.args.get("retry") == "1"))
+
+
+@app.post("/api/install/pip")
+def api_install_pip():
+    d = request.get_json(force=True)
+    if any(j.status == "running" for j in JOBS.values()):
+        return jsonify({"error": "A job is running - wait for it (or cancel it) before installing packages."}), 409
+    try:
+        started = installer.start_custom(d.get("package") or "", d.get("index") or None, on_done=probe_env)
+    except installer.InstallError as e:
+        return jsonify({"error": str(e)}), 400
+    return jsonify({"started": [started]})
+
+
 @app.post("/api/install/cancel")
 def api_install_cancel():
     installer.cancel()
@@ -521,6 +884,187 @@ def api_model_upload():
     name = re.sub(r"[^\w.\- ()\[\]]", "_", Path(f.filename).name)
     f.save(str(dest_dir / name))
     return jsonify({"models": scan_models(), "saved": str(dest_dir / name)})
+
+
+# --------------------------------------------------------------------------------------
+# .pth -> .onnx conversion (convert_pth.py, run with the portable Python that has spandrel + PyTorch)
+# --------------------------------------------------------------------------------------
+CONVERT_EXTS = (".pth", ".pt", ".ckpt", ".safetensors")
+CONVERT = {"state": "idle", "name": "", "log": [], "result": None, "error": None}
+_convert_proc: subprocess.Popen | None = None
+_convert_lock = threading.Lock()
+
+
+def _convert_python() -> tuple[Path | None, str | None]:
+    """The Python that runs convert_pth.py. VSU_CONVERT_PYTHON overrides it (any Python with spandrel + torch)."""
+    env = os.environ.get("VSU_CONVERT_PYTHON")
+    if env:
+        return Path(env), None
+    lay = installer.find_portable()
+    py = installer._portable_python(lay) if lay else None
+    if not py:
+        return None, "The portable VapourSynth Python was not found. Install VapourSynth in Settings first."
+    if installer._wheel_version(lay, "spandrel") is None:
+        return None, ("Model conversion is not installed. Open Settings > Plugins & filters and install "
+                      "\"Model conversion for .pth / .pt / .safetensors (spandrel + PyTorch)\".")
+    return py, None
+
+
+def _convert_log(msg: str) -> None:
+    CONVERT["log"].append(msg)
+    consolelog.add("convert", msg)
+    del CONVERT["log"][:-300]
+
+
+def _run_convert(py: Path, src: Path, dst: Path, fixed: bool, opset: int, size: int, tmp: Path | None) -> None:
+    global _convert_proc
+    cmd = [str(py), "-u", str(BASE / "convert_pth.py"), str(src), str(dst), "--opset", str(opset), "--size", str(size)]
+    if fixed:
+        cmd.append("--fixed")
+    env = dict(os.environ, PYTHONIOENCODING="utf-8")
+    try:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
+                                errors="replace", env=env, cwd=str(BASE), **NOWIN)
+        _convert_proc = proc
+        for line in proc.stdout:
+            line = line.rstrip()
+            if not line:
+                continue
+            try:
+                o = json.loads(line)
+            except ValueError:
+                _convert_log(line)             # library warnings and the like
+                continue
+            if isinstance(o, dict):
+                if o.get("msg"):
+                    _convert_log(o["msg"])
+                if o.get("error"):
+                    CONVERT["error"] = o["error"]
+                if o.get("ok"):
+                    CONVERT["result"] = o
+        rc = proc.wait()
+        if CONVERT["state"] == "cancelling":
+            CONVERT["state"], CONVERT["error"] = "failed", "Cancelled."
+        elif CONVERT["result"] and rc == 0 and dst.is_file():
+            CONVERT["state"] = "done"
+        else:
+            CONVERT["state"] = "failed"
+            CONVERT["error"] = CONVERT["error"] or f"The converter stopped unexpectedly (exit code {rc}). See the log."
+    except Exception as e:
+        CONVERT["state"], CONVERT["error"] = "failed", f"Could not start the converter: {e}"
+    finally:
+        _convert_proc = None
+        if CONVERT["state"] != "done":
+            dst.unlink(missing_ok=True)
+        if tmp is not None:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+@app.post("/api/convert/start")
+def api_convert_start():
+    f = request.files.get("file")
+    if not f or not f.filename.lower().endswith(CONVERT_EXTS):
+        return jsonify({"error": "Pick a " + " / ".join(CONVERT_EXTS) + " file"}), 400
+    py, why = _convert_python()
+    if not py:
+        return jsonify({"error": why}), 400
+    with _convert_lock:
+        if CONVERT["state"] in ("running", "cancelling"):
+            return jsonify({"error": "A conversion is already running."}), 409
+        stem = re.sub(r"[^\w.\- ()\[\]]", "_", Path(f.filename).stem) or "model"
+        dest_dir = Path(get_settings()["models_dirs"][0])
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dst, n = dest_dir / (stem + ".onnx"), 1
+        while dst.exists():
+            dst, n = dest_dir / f"{stem}_{n}.onnx", n + 1
+        tmp = DATA / "convert" / uuid.uuid4().hex[:8]
+        tmp.mkdir(parents=True, exist_ok=True)
+        src = tmp / re.sub(r"[^\w.\- ()\[\]]", "_", Path(f.filename).name)
+        f.save(str(src))
+        try:
+            opset = max(11, min(21, int(request.form.get("opset") or 17)))
+            size = max(8, min(1024, int(request.form.get("size") or 64)))
+        except ValueError:
+            opset, size = 17, 64
+        fixed = request.form.get("fixed") in ("1", "true", "on")
+        CONVERT.update(state="running", name=Path(f.filename).name, log=[], result=None, error=None)
+        threading.Thread(target=_run_convert, args=(py, src, dst, fixed, opset, size, tmp), daemon=True).start()
+    return jsonify({"ok": True})
+
+
+@app.get("/api/convert/status")
+def api_convert_status():
+    out = dict(CONVERT)
+    out["log"] = list(CONVERT["log"])[-60:]
+    if CONVERT["state"] == "done":
+        out["models"] = scan_models()
+    return jsonify(out)
+
+
+@app.post("/api/convert/cancel")
+def api_convert_cancel():
+    p = _convert_proc
+    if p is not None and p.poll() is None and CONVERT["state"] == "running":
+        CONVERT["state"] = "cancelling"
+        class _J:  # reuse the tree-kill helper
+            procs = [p]
+        kill_job_procs(_J)
+    return jsonify({"ok": True})
+
+
+PICK_SCRIPT = r"""
+import json, os, sys
+try:
+    import tkinter as tk
+    from tkinter import filedialog
+except Exception as e:
+    print(json.dumps({"error": "tkinter not available: %s" % e})); sys.exit(0)
+init = sys.argv[1] if len(sys.argv) > 1 else ""
+try:
+    root = tk.Tk()
+    root.withdraw()
+    try: root.attributes("-topmost", True)
+    except Exception: pass
+    kw = {"title": "Select the input video", "filetypes": [
+        ("Video files", "*.mkv *.mp4 *.avi *.mov *.webm *.m2ts *.ts *.wmv *.flv *.mpg *.mpeg *.m4v *.ogm *.vob"),
+        ("All files", "*.*")]}
+    if init and os.path.isdir(init): kw["initialdir"] = init
+    f = filedialog.askopenfilename(**kw)
+    root.destroy()
+    print(json.dumps({"paths": [os.path.normpath(f)] if f else []}))
+except Exception as e:
+    print(json.dumps({"error": str(e)}))
+"""
+
+
+@app.get("/api/console")
+def api_console():
+    return jsonify(consolelog.since(int(request.args.get("since") or 0)))
+
+
+@app.post("/api/console/clear")
+def api_console_clear():
+    consolelog.clear()
+    return jsonify({"ok": True})
+
+
+PICK_HOOK = None        # desktop.py sets this to a function(initial_dir) -> {"paths": [...]} using the window's own dialog
+
+
+@app.post("/api/pick")
+def api_pick():
+    """Open the operating system's own file dialog (the server runs on this machine) and return the chosen paths."""
+    init = (request.get_json(silent=True) or {}).get("initial", "") or ""
+    if PICK_HOOK is not None:
+        try:
+            return jsonify(PICK_HOOK(init))
+        except Exception as e:          # fall through to the tkinter dialog
+            consolelog.add("app", f"native file dialog failed ({e}); using the fallback dialog")
+    try:
+        r = subprocess.run([sys.executable, "-c", PICK_SCRIPT, init], capture_output=True, text=True, **NOWIN)
+        return jsonify(json.loads(r.stdout.strip().splitlines()[-1]))
+    except Exception as e:
+        return jsonify({"error": f"could not open the system file dialog: {e}"})
 
 
 @app.get("/api/fs")
@@ -575,15 +1119,15 @@ def api_jobs_create():
     inputs = [i.strip().strip('"') for i in d.get("inputs", []) if i and i.strip()]
     if not inputs:
         return jsonify({"error": "Add at least one input file."}), 400
-    if kind == "encode" and not cfg.get("model", {}).get("path"):
-        return jsonify({"error": "Pick an upscale model first."}), 400
+    # No model is fine: the job then runs the filter chain (pre + post) on its own and re-encodes the result.
     missing = [i for i in inputs if not Path(i).is_file()]
     if missing:
         return jsonify({"error": f"File not found: {missing[0]}"}), 400
     created = []
     targets = inputs if kind == "encode" else inputs[:1]
     for inp in targets:
-        j = Job(kind, cfg, inp, frames=int(d.get("frames", 120)), frame=int(d.get("frame", 0)))
+        j = Job(kind, cfg, inp, frames=int(d.get("frames", 120)), frame=int(d.get("frame", 0)),
+              count=max(1, min(int(d.get("count", 1) or 1), 480)), stages=bool(d.get("stages")))
         enqueue(j, front=(kind != "encode"))
         created.append(j.id)
     return jsonify({"ids": created})
@@ -604,16 +1148,33 @@ def api_job(jid):
     return jsonify(s)
 
 
-@app.post("/api/jobs/<jid>/cancel")
-def api_cancel(jid):
-    j = JOBS.get(jid) or abort(404)
+def cancel_job(j: Job) -> None:
     j.cancel.set()
+    if j.paused:
+        set_paused(j, False)         # a stopped process cannot exit cleanly
     with QCOND:
-        if jid in QUEUE:
-            QUEUE.remove(jid)
+        if j.id in QUEUE:
+            QUEUE.remove(j.id)
             j.status, j.finished = "cancelled", time.time()
     kill_job_procs(j)
+
+
+@app.post("/api/jobs/<jid>/cancel")
+def api_cancel(jid):
+    cancel_job(JOBS.get(jid) or abort(404))
     return jsonify({"ok": True})
+
+
+@app.post("/api/jobs/cancel_all")
+def api_cancel_all():
+    """Stop every running/queued job, optionally only one kind (encode | bench | preview)."""
+    kind = (request.get_json(silent=True) or {}).get("kind")
+    n = 0
+    for j in list(JOBS.values()):
+        if j.status in ("running", "queued") and (not kind or j.kind == kind):
+            cancel_job(j)
+            n += 1
+    return jsonify({"ok": True, "cancelled": n})
 
 
 @app.post("/api/jobs/clear")
@@ -628,6 +1189,187 @@ def api_job_file(jid, name):
     if jid not in JOBS or not re.fullmatch(r"[\w.-]+", name):
         abort(404)
     return send_from_directory(JOBS_DIR / jid, name, max_age=0)
+
+
+# ---- queue: pause + reorder ---------------------------------------------------------------------------------------
+@app.get("/api/queue")
+def api_queue():
+    return jsonify({"paused": QSTATE["paused"], "order": list(QUEUE)})
+
+
+@app.post("/api/queue/pause")
+def api_queue_pause():
+    QSTATE["paused"] = bool((request.get_json(silent=True) or {}).get("paused", True))
+    with QCOND:
+        QCOND.notify_all()
+    return jsonify({"paused": QSTATE["paused"]})
+
+
+@app.post("/api/queue/move")
+def api_queue_move():
+    d = request.get_json(force=True)
+    with QCOND:
+        new = qutil.reorder(list(QUEUE), {k: j.kind for k, j in JOBS.items()}, d.get("id", ""), d.get("action", ""), d.get("to"))
+        QUEUE.clear()
+        QUEUE.extend(new)
+    return jsonify({"order": list(QUEUE)})
+
+
+@app.post("/api/jobs/<jid>/pause")
+def api_job_pause(jid):
+    j = JOBS.get(jid) or abort(404)
+    if j.status != "running":
+        return jsonify({"error": "Only a running job can be paused."}), 400
+    want = bool((request.get_json(silent=True) or {}).get("paused", True))
+    ok = set_paused(j, want)
+    return jsonify({"paused": j.paused, "ok": ok})
+
+
+# ---- estimate: time + disk space -------------------------------------------------------------------------------
+@app.post("/api/estimate")
+def api_estimate():
+    """Rough run time (from speeds measured earlier on the same pipeline + input size) and output size per input."""
+    d = request.get_json(force=True)
+    cfg = vsgen._merge_cfg(d.get("config", {}))
+    codec = vsgen.CODEC_BY_ID.get(cfg["encode"].get("codec"), vsgen.CODECS[0])
+    out_wh = None
+    m = re.match(r"^(\d+)x(\d+)$", str(d.get("out_size") or ""))
+    if m:
+        out_wh = (int(m[1]), int(m[2]))
+    s = get_settings()
+    rows, tot_s, tot_b, known = [], 0.0, 0, True
+    for raw in [i.strip().strip('"') for i in d.get("inputs", []) if i and i.strip()]:
+        try:
+            vi = video_info(raw)
+        except VInfoError as e:
+            rows.append({"input": raw, "error": str(e)})
+            continue
+        sig = estimate.signature(cfg, vi["width"], vi["height"])
+        sp = SPEED.get(sig)
+        secs = vi["frames"] / sp["fps"] if sp else None
+        w, h = out_wh or (vi["width"] or 1920, vi["height"] or 1080)
+        if out_wh and vi["width"] and vi["height"] and d.get("out_for") and d["out_for"] != f"{vi['width']}x{vi['height']}":
+            k = vi["width"] / int(d["out_for"].split("x")[0])         # the preview was of a different-sized input: rescale
+            w, h = int(w * k), int(h * k)
+        size = estimate.est_bytes(codec, cfg["encode"].get("quality"), cfg["encode"].get("preset"), w, h, vi["fps"], vi["duration"])
+        rows.append({"input": raw, "frames": vi["frames"], "duration": vi["duration"], "seconds": secs, "bytes": size,
+                     "fps": sp["fps"] if sp else None, "speed_source": sp["source"] if sp else None})
+        tot_b += size
+        if secs is None:
+            known = False
+        else:
+            tot_s += secs
+    first = next((r["input"] for r in rows if "error" not in r), None)
+    folder = Path(s["output_dir"]) if s["output_dir"].strip() else (Path(first).parent if first else BASE)
+    free = estimate.free_bytes(folder)
+    return jsonify({"rows": rows, "seconds": tot_s if known and rows else None, "bytes": tot_b, "free": free,
+                    "low_space": bool(free is not None and tot_b > free * 0.95), "folder": str(folder),
+                    "out_guess": out_wh is None})
+
+
+# ---- model library -----------------------------------------------------------------------------------------------
+@app.post("/api/models/meta")
+def api_model_meta():
+    d = request.get_json(force=True)
+    path = str(Path(d.get("path", "")).resolve())
+    meta = load_json(MODEL_META_FILE, {})
+    m = meta.setdefault(path, {})
+    if "tags" in d:
+        m["tags"] = sorted({t.strip()[:30] for t in d["tags"] if str(t).strip()})[:12]
+    if "notes" in d:
+        m["notes"] = str(d["notes"])[:2000]
+    if "favorite" in d:
+        m["favorite"] = bool(d["favorite"])
+    if "scale" in d:
+        m["scale"] = int(d["scale"]) if str(d["scale"]).isdigit() else None
+    save_json(MODEL_META_FILE, meta)
+    return jsonify(m)
+
+
+# ---- export / import / diagnostics -------------------------------------------------------------------------------
+@app.get("/api/export")
+def api_export():
+    data = {"format": "vs-upscale-webui/1", "settings": get_settings(), "presets": load_json(PRESETS_FILE, {}),
+            "model_meta": load_json(MODEL_META_FILE, {}), "speed": load_json(DATA / "speed.json", {})}
+    return Response(json.dumps(data, indent=1), mimetype="application/json",
+                    headers={"Content-Disposition": "attachment; filename=vs-upscale-webui-settings.json"})
+
+
+@app.post("/api/import")
+def api_import():
+    try:
+        d = json.loads(request.get_data() or b"{}")
+    except Exception:
+        return jsonify({"error": "That is not a settings file (invalid JSON)."}), 400
+    if not isinstance(d, dict) or not str(d.get("format", "")).startswith("vs-upscale-webui/"):
+        return jsonify({"error": "That is not a vs-upscale-webui export."}), 400
+    done = []
+    if isinstance(d.get("settings"), dict):
+        cur = get_settings()
+        cur.update({k: v for k, v in d["settings"].items() if k in DEFAULT_SETTINGS})
+        save_json(SETTINGS_FILE, cur)
+        done.append("settings")
+    if isinstance(d.get("presets"), dict):
+        pr = load_json(PRESETS_FILE, {})
+        pr.update(d["presets"])
+        save_json(PRESETS_FILE, pr)
+        done.append(f"{len(d['presets'])} presets")
+    if isinstance(d.get("model_meta"), dict):
+        mm = load_json(MODEL_META_FILE, {})
+        mm.update(d["model_meta"])
+        save_json(MODEL_META_FILE, mm)
+        done.append("model library notes")
+    if isinstance(d.get("speed"), dict):
+        sp = load_json(DATA / "speed.json", {})
+        sp.update(d["speed"])
+        save_json(DATA / "speed.json", sp)
+    _env_cache.clear()
+    return jsonify({"ok": True, "imported": done})
+
+
+def _run_text(cmd: list[str], timeout: int = 15) -> str:
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, **NOWIN)
+        return (r.stdout or "") + (r.stderr or "")
+    except Exception as e:  # noqa: BLE001
+        return f"(could not run {cmd[0]}: {e})"
+
+
+@app.get("/api/diagnostics")
+def api_diagnostics():
+    """A zip with everything needed to debug a problem: versions, GPU, settings, console, recent job logs + scripts."""
+    import io
+    import platform
+    import zipfile
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        sysinfo = [f"time: {time.strftime('%Y-%m-%d %H:%M:%S')}", f"python: {sys.version}", f"platform: {platform.platform()}",
+                   f"app dir: {BASE}", ""]
+        if IS_WIN:
+            sysinfo.append(_run_text(["powershell", "-NoProfile", "-Command",
+                                      "Get-CimInstance Win32_VideoController | Select-Object Name,DriverVersion,AdapterRAM | Format-List"]))
+        elif shutil.which("lspci"):
+            sysinfo.append(_run_text(["sh", "-c", "lspci | grep -iE 'vga|3d|display'"]))
+        if shutil.which("nvidia-smi"):
+            sysinfo.append(_run_text(["nvidia-smi"]))
+        z.writestr("system.txt", "\n".join(sysinfo))
+        if not _env_cache:
+            probe_env()
+        z.writestr("environment.json", json.dumps(_env_cache, indent=1, default=str))
+        z.writestr("settings.json", json.dumps(get_settings(), indent=1))
+        z.writestr("console.log", "\n".join(f"{time.strftime('%H:%M:%S', time.localtime(r['t']))} [{r['src']}] {r['msg']}"
+                                           for r in consolelog.since(0, 6000)["lines"]))
+        z.writestr("pip-list.txt", _run_text([sys.executable, "-m", "pip", "list"], 25))
+        for j in sorted(JOBS.values(), key=lambda j: j.created)[-6:]:
+            base = f"jobs/{j.created:.0f}_{j.kind}_{j.id}/"
+            z.writestr(base + "summary.json", json.dumps({**j.summary(), "config": j.cfg}, indent=1, default=str))
+            z.writestr(base + "log.txt", "\n".join(j.log))
+            for f in sorted((JOBS_DIR / j.id).glob("*")):
+                if f.suffix in (".vpy", ".json") and f.stat().st_size < 400_000:
+                    z.write(f, base + f.name)
+    buf.seek(0)
+    return Response(buf.getvalue(), mimetype="application/zip",
+                    headers={"Content-Disposition": "attachment; filename=vs-upscale-diagnostics.zip"})
 
 
 @app.get("/api/presets")
@@ -651,6 +1393,39 @@ def api_preset_delete(name):
         p.pop(name, None)
         save_json(PRESETS_FILE, p)
     return jsonify(p)
+
+
+def busy_summary() -> list[str]:
+    """Human-readable list of work that would be lost if the app quit now (empty = nothing running)."""
+    out = []
+    running = [j for j in list(JOBS.values()) if j.status == "running" and j.kind == "encode"]
+    queued = [j for j in list(JOBS.values()) if j.status == "queued" and j.kind == "encode"]
+    if running:
+        out.append(f"{len(running)} encode job{'s' if len(running) != 1 else ''} running ({', '.join(Path(j.input).name for j in running)})")
+    if queued:
+        out.append(f"{len(queued)} queued job{'s' if len(queued) != 1 else ''}")
+    if installer.STATE.running:
+        out.append("component setup in progress")
+    if CONVERT["state"] == "running":
+        out.append("a .pth conversion")
+    return out
+
+
+def shutdown_all() -> None:
+    """Cancel every job and kill the processes behind them (vspipe, ffmpeg, the installer, the converter)."""
+    for j in list(JOBS.values()):
+        if j.status in ("queued", "running"):
+            j.cancel.set()
+            kill_job_procs(j)
+    try:
+        installer.cancel()
+    except Exception:
+        pass
+    p = _convert_proc
+    if p is not None and p.poll() is None:
+        class _J:
+            procs = [p]
+        kill_job_procs(_J)
 
 
 if __name__ == "__main__":

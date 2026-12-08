@@ -1,0 +1,2 @@
+# only for desktop.py (native window); the browser version does not need it
+pywebview>=5.0
