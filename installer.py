@@ -57,6 +57,7 @@ VS_PIN = os.environ.get("VS_VERSION", "R82")
 MLRT_PIN = os.environ.get("MLRT_VERSION", "v15.16")
 MLRT_REPO = "AmusementClub/vs-mlrt"
 BS_REPO = "vapoursynth/bestsource"
+TCANNY_REPO = "HomeOfVapourSynthEvolution/VapourSynth-TCanny"
 # FFTW3 single-precision DLL that vapoursynth-bm3d loads (official 64-bit Windows build). Override with FFTW_URL.
 FFTW_URL = os.environ.get("FFTW_URL", "https://www.fftw.org/pub/fftw/fftw-3.3.5-dll64.zip")
 UA = "vs-upscale-webui"
@@ -86,6 +87,9 @@ COMPONENTS = [
      "desc": "The vs-mlrt Python wrapper the generated scripts import."},
     {"id": "bestsource", "name": "BestSource (source filter)", "needs_vs": True, "repo": BS_REPO,
      "desc": "Frame-accurate video source plugin (core.bs)."},
+    {"id": "edgemasks_wheel", "tab": "plugins", "name": "EdgeMasks (edge masks for texture transfer, pip wheel)", "needs_vs": True,
+     "desc": "vapoursynth-edgemasks from PyPI (core.edgemasks, Python 3.12+): the edge-mask plugin that replaced "
+             "TCanny. Used by the Texture / detail transfer filter to protect edges."},
     {"id": "ort_wheel", "name": "DirectML / ONNX Runtime (pip wheel, experimental)", "needs_vs": True,
      "desc": "vapoursynth-mlrt-ort from PyPI, installed with pip into the portable Python. Replaces the "
              "vs-plugins vsort.dll (which is moved aside) so the plugin is not registered twice."},
@@ -566,7 +570,8 @@ def _system_has(cid: str, env: dict) -> bool:
     return {"bestsource": "bs", "ort_wheel": "ort", "ncnn_wheel": "ncnn", "migx_wheel": "migx",
             "bm3d_wheel": "bm3d", "bm3dvk2_wheel": "bm3dvk2", "bifrost_wheel": "bifrost",
             "knlm_wheel": "knlm", "mvtools_wheel": "mv", "dotkill_wheel": "dotkill", "zsmooth_wheel": "zsmooth",
-            "deblock_wheel": "deblock", "vszip_wheel": "vszip", "feel_wheel": "vsfeel"}.get(cid) in ns
+            "deblock_wheel": "deblock", "vszip_wheel": "vszip", "feel_wheel": "vsfeel",
+            "edgemasks_wheel": "edgemasks"}.get(cid) in ns
 
 
 def _manifest() -> dict:
@@ -883,6 +888,7 @@ WHEELS = {
     "deblock_wheel": ("vapoursynth-deblock", None),
     "vszip_wheel": ("vapoursynth-vszip", None),
     "feel_wheel": ("vapoursynth-feel", None),
+    "edgemasks_wheel": ("vapoursynth-edgemasks", None),
     "convert_wheel": ("spandrel", None),          # pulls in torch + torchvision
 }
 # component id -> python module that must import after the pip install (checked and logged, not fatal)
@@ -1013,6 +1019,7 @@ INSTALLERS = {
     "deblock_wheel": lambda: _install_wheel("deblock_wheel"),
     "vszip_wheel": lambda: _install_wheel("vszip_wheel"),
     "feel_wheel": lambda: _install_wheel("feel_wheel"),
+    "edgemasks_wheel": lambda: _install_wheel("edgemasks_wheel"),
     "convert_wheel": lambda: _install_wheel("convert_wheel"),
     "selur_scripts": lambda: _install_selur(),
 }

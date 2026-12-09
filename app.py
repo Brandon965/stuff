@@ -1395,6 +1395,24 @@ def api_preset_delete(name):
     return jsonify(p)
 
 
+@app.post("/api/custom-filters")
+def api_custom_filter_save():
+    """Save a Custom-code node as a reusable named filter. A name is required."""
+    d = request.get_json(force=True)
+    name = " ".join(str(d.get("name") or "").split())
+    code = str(d.get("code") or "")
+    if not name:
+        return jsonify({"error": "Give the filter a name before saving it."}), 400
+    if not code.strip():
+        return jsonify({"error": "The filter has no code to save."}), 400
+    try:
+        with _lock:
+            saved = vsgen.save_custom_filter(name, code)
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    return jsonify({**saved, "filters": vsgen.FILTERS})
+
+
 def busy_summary() -> list[str]:
     """Human-readable list of work that would be lost if the app quit now (empty = nothing running)."""
     out = []

@@ -206,7 +206,7 @@ FILTERS: dict[str, dict] = {
                 "e.g. to compare against or merge with: "
                 "`original = core.resize.Spline36(original, clip.width, clip.height, format=clip.format.id)`.",
         "params": [
-            {"key": "name", "label": "Name (shown on the filter card; optional)", "type": "text", "default": ""},
+            {"key": "name", "label": "Name (shown on the filter card; required to save as a filter)", "type": "text", "default": ""},
             {"key": "src", "label": "Code", "type": "code", "default": "# clip = core.std.FlipHorizontal(clip)\n"},
         ],
         "code": "$src",
@@ -575,6 +575,27 @@ def _load_custom_filters() -> None:
 
 _load_custom_filters()
 
+
+def save_custom_filter(name: str, code: str) -> dict:
+    """Add (or replace) a named Custom-code filter in custom_filters.json and make it live in FILTERS now.
+    A name is required: without one nothing is saved (raises ValueError). Returns {id, name}."""
+    name = " ".join(str(name or "").split())
+    if not name:
+        raise ValueError("Give the filter a name before saving it.")
+    fid = "cf_" + (re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")[:40] or "custom")
+    f = BASE / "custom_filters.json"
+    try:
+        extra = json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
+    except Exception:
+        extra = {}
+    spec = {"name": name,
+            "desc": "Your saved Custom VapourSynth code. `core`, `vs` and `clip` are available; assign the result back to `clip`.",
+            "params": [], "code": str(code or ""), "custom": True}
+    extra[fid] = spec
+    f.write_text(json.dumps(extra, indent=1), encoding="utf-8")
+    FILTERS[fid] = spec
+    return {"id": fid, "name": name}
+
 # --------------------------------------------------------------------------------------
 # Inference backends (vs-mlrt). `cls` is the attribute on vsmlrt.Backend; `plugin` is the
 # VapourSynth plugin namespace that must exist. Params are filtered at script run time against
@@ -739,7 +760,7 @@ DEFAULT_CONFIG = {
 def _literal(ptype: str, value):
     if ptype == "code":
         return str(value)
-    if ptype in ("select", "text"):
+    if ptype in ("select", "text", "file"):
         return repr(str(value))
     if ptype == "bool":
         return "True" if value in (True, "true", 1, "1") else "False"
@@ -992,10 +1013,24 @@ def _texture_transfer(clip, ref_path, radius=3, passes=1, edge=True, chroma=True
     base_l = core.std.ShufflePlanes(base, 0, vs.GRAY)
     ref_l = core.std.ShufflePlanes(ref, 0, vs.GRAY)
     merged_l = _merge(base_l, ref_l)
-    if edge and hasattr(core, "tcanny"):
-        mask = core.tcanny.TCanny(base_l, op=0, mode=1, sigma=0.1, scale=8.0, t_h=8.0, t_l=1.0, opt=1)
-        mask = core.std.Levels(mask, min_in=4000, min_out=0)
-        merged_l = core.std.MaskedMerge(merged_l, base_l, mask)
+    if edge:
+        mask = None
+        if hasattr(core, "edgemasks"):
+            # EdgeMasks (the recommended replacement for TCanny). 'scale' is the zimg-style array form.
+            for op in ("Tritical", "Sobel"):
+                fn = getattr(core.edgemasks, op, None)
+                if fn is not None:
+                    try:
+                        mask = fn(base_l, planes=[0], scale=[8.0])
+                    except Exception:
+                        mask = None
+                    if mask is not None:
+                        break
+        elif hasattr(core, "tcanny"):
+            mask = core.tcanny.TCanny(base_l, op=0, mode=1, sigma=0.1, scale=8.0, t_h=8.0, t_l=1.0, opt=1)
+        if mask is not None:
+            mask = core.std.Levels(mask, min_in=4000, min_out=0)
+            merged_l = core.std.MaskedMerge(merged_l, base_l, mask)
     if chroma:
         out = core.std.ShufflePlanes([merged_l, ref, ref], [0, 1, 2], colorfamily=vs.YUV)
     else:
@@ -1010,12 +1045,12 @@ FILTERS["texture_transfer"] = {
             "and the reference's sharper chroma can be added. The reference is opened separately and rescaled to the "
             "current size. The two sources MUST already be perfectly synced and aligned (e.g. with vs_align) and "
             "colour-matched (e.g. vs_colorfix) - this filter only transfers detail, it does not align or match "
-            "colours. Use it as a PRE filter (best on the source before upscaling). Edge protection needs the tcanny "
-            "plugin; without it the edge step is skipped. Very different sources may look better without the edge "
-            "mask or the reference chroma.",
-    "plugins": ["tcanny"],
+            "colours. Use it as a PRE filter (best on the source before upscaling). Edge protection needs the "
+            "EdgeMasks plugin (or the older TCanny); without either the edge step is skipped. Very different "
+            "sources may look better without the edge mask or the reference chroma.",
+    "plugins": ["edgemasks|tcanny"],
     "params": [
-        {"key": "ref", "label": "Reference video file (Blu-ray etc.)", "type": "text", "default": ""},
+        {"key": "ref", "label": "Reference video file (Blu-ray etc.)", "type": "file", "default": ""},
         {"key": "radius", "label": "Detail radius (BoxBlur radius)", "type": "int", "default": 3, "min": 1, "max": 12},
         {"key": "passes", "label": "BoxBlur passes (higher = smoother split)", "type": "int", "default": 1, "min": 1, "max": 3},
         {"key": "edge", "label": "Protect edges (TCanny mask)", "type": "bool", "default": True},

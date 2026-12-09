@@ -165,6 +165,25 @@ function renderInspector() {
       if (spec.params.some(q => q.show && p.key in q.show)) renderInspector();      // a controlling option changed: show / hide the params that depend on it
     }))));
   for (const c of [...head.childNodes, ...fb.childNodes]) if (c.nodeType === 3 && c.textContent === "null") c.remove();   // append(null) writes the text "null"
+  if (n.id === "custom") fb.append(customSaveRow(n));
+}
+// Save a Custom-code node as a reusable named filter (refuses to save without a name).
+function customSaveRow(n) {
+  const lab = el("span", { class: "dim small" }, "Save this code as a reusable filter");
+  const btn = el("button", { class: "small", onclick: async () => {
+    const name = ((selNode() && selNode().params || {}).name || "").trim();
+    if (!name) { toast("Give this custom filter a name (Name field above) before saving it.", "warn", { ms: 6000 }); const inp = document.querySelector("#inspFilter input[type=text]"); if (inp) inp.focus(); return; }
+    const code = (selNode() && selNode().params || {}).src || "";
+    if (!String(code).trim()) { toast("This custom filter has no code to save.", "warn"); return; }
+    btn.disabled = true;
+    try {
+      const r = await api("/api/custom-filters", { method: "POST", body: { name, code } });
+      S.filters = r.filters;                       // newly saved filter is now available in the list
+      toast(`Saved as filter \"${name}\" - it is now in the filter list.`, "ok", { ms: 6000 });
+    } catch (e) { toast(e.message, "bad"); }
+    finally { btn.disabled = false; }
+  } }, "Save as filter…");
+  return el("div", { class: "row", style: "margin-top:10px;gap:8px" }, lab, el("span", { class: "grow" }), btn);
 }
 // A param with `show` ({other_key: [values] | {gt:n} | {ne:[values]}}) is only displayed while every condition holds.
 function paramShown(p, vals, spec) {
