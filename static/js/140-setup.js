@@ -21,7 +21,7 @@ function renderCompList(list, comps, st) {
       c.installed ? "installed" + (c.version ? " · " + c.version : "") : c.present ? "found (not from this UI)" : "missing";
     const cls = na && !c.installed ? "" : res ? (res === "ok" ? "ok" : "bad") : c.present ? "ok" : "bad";
     const busy = st.running && (st.current === c.id);
-    list.append(el("label", { class: "comp" }, cb,
+    list.append(el("label", { class: "comp", title: c.desc || "" }, cb,
       el("div", { class: "meta" }, el("div", {}, c.name), el("div", { class: "d" }, c.desc), na ? el("div", { class: "d" }, "Not available here: " + c.unavailable + ".") : null,
         res && res.startsWith("failed") ? el("div", { class: "note bad", style: "margin:2px 0 0" }, res.slice(8)) : null),
       el("span", { class: "stat " + (busy ? "" : cls) }, busy ? "installing…" : label)));
@@ -48,6 +48,8 @@ function renderSetup() {
     intro.textContent = "Downloads go to " + st.tools_dir + " and nothing is installed system-wide. Plugins are installed into the portable VapourSynth it sets up.";
     plIntro.textContent = "Filter plugins installed with pip into the portable VapourSynth's Python. Needs VapourSynth from the Settings tab first (it is added automatically if missing).";
   }
+  intro.style.display = st.supported ? "none" : "";
+  $("#setupBox h3").title = intro.textContent;
   renderCompList($("#setupList"), core, st);
   renderCompList($("#pluginList"), plug, st);
   const run = st.running;

@@ -211,5 +211,29 @@ class ChromaFilters(unittest.TestCase):
         self.assertIn("CopyFrameProps", s)
 
 
+class CacheLimit(unittest.TestCase):
+    def test_cache_limit_is_only_written_when_set(self):
+        off = vsgen.build_script({"chain": []}, "a.mkv")
+        on = vsgen.build_script({"chain": [], "cache_mb": 1024}, "a.mkv")
+        ast.parse(on)
+        self.assertNotIn("max_cache_size", off)
+        self.assertIn("core.max_cache_size = 1024", on)
+        self.assertIn("core.max_cache_size = 512", vsgen.build_script({"chain": [], "cache_mb": 512}, "a.mkv", mode="preview_out", count=100))
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_image_input_script():
+    import vsgen
+    assert vsgen.is_image("C:/x/Cat.PNG") and not vsgen.is_image("C:/x/movie.mkv")
+    for mode in ("preview_src", "preview_out", "encode"):
+        s = vsgen.build_script({}, "C:/x/cat.png", mode=mode)
+        compile(s, "gen", "exec")
+        assert "_fpng().Write" in s and "vs.RGB24" in s and "y4m" not in s
+    s = vsgen.build_script({}, "C:/x/movie.mkv", mode="encode")
+    assert "_fpng().Write" not in s                      # videos are untouched
+    cfg = {"post": [{"type": "filter", "id": "colorgrade", "enabled": True, "params": {}}]}
+    s = vsgen.build_script(cfg, "C:/x/cat.png", mode="encode")
+    assert s.index("YUV444") < s.index("vs.RGB24", s.index("POST filters"))

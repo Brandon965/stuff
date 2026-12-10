@@ -18,6 +18,14 @@ from string import Template
 
 BASE = Path(__file__).parent
 
+# Still images the UI accepts as input. BestSource opens them (through FFmpeg) as a one-frame clip, and the result is
+# written back as a PNG with the vsfpng plugin (core.fpng), so images need those two plugins and nothing else.
+IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".bmp", ".webp", ".tif", ".tiff", ".jp2", ".jxl", ".gif")
+
+
+def is_image(path: str) -> bool:
+    return Path(str(path or "")).suffix.lower() in IMAGE_EXTS
+
 # --------------------------------------------------------------------------------------
 # Source plugins
 # --------------------------------------------------------------------------------------
@@ -751,6 +759,7 @@ DEFAULT_CONFIG = {
         "extra": "",
     },
     "threads": 0,
+    "cache_mb": 0,                     # VapourSynth frame cache limit in MB (0 = VapourSynth default)
 }
 
 
@@ -1124,7 +1133,44 @@ def _log(*a):
 '''
 
 SOURCE_LOADER = '''\
+def _load_image(path):
+    # A still image: BestSource (FFmpeg underneath) decodes it as a clip; keep only the first frame.
+    if not hasattr(core, "bs"):
+        raise RuntimeError("Opening an image needs the BestSource plugin (Settings > Install: BestSource). "
+                           "It was not found in this VapourSynth.")
+    try:
+        c = core.bs.VideoSource(source=path, cachemode=0)      # cachemode 0: no index file next to the picture
+    except vs.Error as _e:
+        if "cachemode" not in str(_e):
+            raise
+        c = core.bs.VideoSource(source=path)
+    return c[0]
+
+def _fpng():
+    # vsfpng (pip install vsfpng): registers itself as core.fpng. Load it from the package folder if it did not.
+    if hasattr(core, "fpng"):
+        return core.fpng
+    try:
+        import vsfpng
+        if not hasattr(core, "fpng"):
+            import glob, importlib.util
+            _d = os.path.dirname(importlib.util.find_spec("vsfpng").origin)
+            for _f in glob.glob(os.path.join(_d, "**", "*fpng*.dll"), recursive=True) + glob.glob(os.path.join(_d, "**", "*fpng*.so"), recursive=True):
+                try:
+                    core.std.LoadPlugin(_f)
+                    break
+                except Exception:
+                    pass
+    except ImportError:
+        pass
+    if hasattr(core, "fpng"):
+        return core.fpng
+    raise RuntimeError("Writing an image needs the vsfpng plugin (Settings > Install: vsfpng PNG writer, or: pip install vsfpng "
+                       "with the Python your VapourSynth uses; it needs Python 3.12+).")
+
 def _load(path, prefer):
+    if os.path.splitext(path)[1].lower() in {".png", ".jpg", ".jpeg", ".bmp", ".webp", ".tif", ".tiff", ".jp2", ".jxl", ".gif"}:
+        return _load_image(path)
     order = {"bestsource": ["bs", "lsmas", "ffms2"],
              "lsmas": ["lsmas", "bs", "ffms2"],
              "ffms2": ["ffms2", "bs", "lsmas"]}[prefer]
@@ -1572,6 +1618,8 @@ def build_script(cfg: dict, input_path: str, mode: str = "encode", frame: int = 
     L.append(f"sys.path.insert(0, {str(BASE / 'vsfuncs')!r})   # helper modules shipped with the UI (chromableeding.py)")
     if int(cfg.get("threads") or 0) > 0:
         L.append(f"core.num_threads = {int(cfg['threads'])}")
+    if int(cfg.get("cache_mb") or 0) > 0:
+        L.append(f"core.max_cache_size = {int(cfg['cache_mb'])}      # MB: VapourSynth's frame cache (memory use)")
     L += [SOURCE_LOADER, MATRIX_HELPER]
     L.append(f"_SRC_PREFER = {src.get('plugin', 'bestsource')!r}")
     L.append(f"clip = _load({input_path!r}, _SRC_PREFER)")
@@ -1580,14 +1628,17 @@ def build_script(cfg: dict, input_path: str, mode: str = "encode", frame: int = 
     L.append(f"_MX = _matrix(clip, {src.get('matrix', 'auto')!r})")
     L.append("")
 
+    img = is_image(input_path)
     L.append("# ===== PRE filters =====")
     if mode == "preview_src" and not has_model:
         L.append("# (no model chosen: the source preview is shown untouched, so it can be compared with the filtered output)")
     else:
-        for item in pre_f:
-            code = render_filter(item)
-            if code:
-                L.append(code)
+        _pre_codes = [c for c in (render_filter(item) for item in pre_f) if c]
+        if img and _pre_codes:
+            L.append("if clip.format.color_family == vs.RGB:      # a still image is RGB; the pre filters are written for video (YUV)")
+            L.append("    clip = core.resize.Bicubic(clip, format=vs.YUV444P8 if clip.format.bits_per_sample <= 8 else vs.YUV444P16, "
+                     "matrix_s=_MX, dither_type='error_diffusion')")
+        L += _pre_codes
     L.append("_pre_w, _pre_h = clip.width, clip.height      # size entering the upscale model (Auto crop's automatic scale)")
     L.append("")
 
@@ -1690,7 +1741,22 @@ def build_script(cfg: dict, input_path: str, mode: str = "encode", frame: int = 
         L.append(f"_ow = int(round(_src_w * {float(o['scale'])!r} / 2.0)) * 2")
         L.append(f"_oh = int(round(_src_h * {float(o['scale'])!r} / 2.0)) * 2")
         size_expr = ", width=_ow, height=_oh"
-    if mode == "preview_src" or partial:
+    _post_codes = [c for c in (render_filter(item) for item in post_f) if c] if (mode != "preview_src" and not partial) else []
+    # (a matrix may only be given for a YUV input: zimg rejects one on an RGB clip)
+    _mi = "**({} if clip.format.color_family == vs.RGB else {'matrix_in_s': _MX})"
+    _rgb24 = (f"clip = getattr(core.resize, {kernel!r})(clip, format=vs.RGB24, {_mi}, "
+              "dither_type='error_diffusion'%s)")
+    if img and not partial:
+        # A still image goes out as an 8-bit RGB PNG (vsfpng). With no post filters it goes straight from the model's RGB
+        # to RGB24 (no chroma subsampling); post filters are written for video, so they get YUV 4:4:4 first.
+        if mode == "preview_src":
+            L.append(_rgb24 % "")
+        elif _post_codes:
+            L.append(f"clip = getattr(core.resize, {kernel!r})(clip, format={'vs.YUV444P10' if bits == 10 else 'vs.YUV444P8'}, "
+                     f"matrix_s=_MX, {_mi}, range_s='limited', dither_type='error_diffusion'{size_expr})")
+        else:
+            L.append(_rgb24 % size_expr)
+    elif mode == "preview_src" or partial:
         L.append("pass  # no conversion (source preview / partial benchmark stage)")
     else:
         # Always convert to the chosen output format, even with no model selected (lets you test
@@ -1702,10 +1768,9 @@ def build_script(cfg: dict, input_path: str, mode: str = "encode", frame: int = 
 
     if mode != "preview_src":
         L.append("# ===== POST filters =====")
-        for item in post_f:
-            code = render_filter(item)
-            if code:
-                L.append(code)
+        L += _post_codes
+        if img and not partial and _post_codes:
+            L.append(_rgb24 % "")
         L.append("")
 
     if mode in ("preview_out", "preview_src"):
@@ -1716,6 +1781,11 @@ def build_script(cfg: dict, input_path: str, mode: str = "encode", frame: int = 
             L.append(f"clip = clip[min({int(frame)}, clip.num_frames - 1)]")
         L.append("")
 
+    if img and not partial:
+        L.append("# vspipe -a png_out=<file>: write the (one-frame) result as a PNG with vsfpng")
+        L.append("_png = globals().get('png_out')")
+        L.append("if _png:")
+        L.append("    clip = _fpng().Write(clip, _png, overwrite=True, compression=1)")
     L.append('''\
 _rep = globals().get("report")
 if _rep:

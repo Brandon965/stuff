@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>VS Upscale</title>
 <link rel="stylesheet" href="/static/css/app.css?v=__V__">
+<<ACCENT>>
 </head>
 <body>
 <header id="top">
@@ -17,11 +18,6 @@
       <button class="ddbtn small" title="Save or delete presets" aria-haspopup="menu" aria-expanded="false">⋯</button>
       <div class="ddmenu" role="menu"><button id="presetSave">Save as…</button><button id="presetDel" class="danger">Delete</button></div>
     </div>
-  </div>
-  <div class="sepv"></div>
-  <div class="backendbar">
-    <label for="backendSel">Backend</label>
-    <select id="backendSel"></select>
   </div>
   <span class="grow" id="chips" style="flex:1"></span>
   <button class="primary" id="btnStart" title="Adds the input file with the current filters, model and output settings to the queue">Add to queue</button>
@@ -41,7 +37,7 @@
   <div class="fh"><h2>Input</h2><button class="small" id="btnBrowse">Browse…</button><button class="pinbtn" data-pin="input" title="Keep this panel open"><svg viewBox="0 0 24 24"><path d="M9 3h6l-1 6 4 3v2H6v-2l4-3zM12 14v7"/></svg>Pin</button></div>
   <div class="fb">
     <div class="stage">
-      <input type="text" id="inputs" placeholder="Path to the video file (or press Browse…)" spellcheck="false">
+      <input type="text" id="inputs" placeholder="Path to a video or image file (or press Browse…)" spellcheck="false">
       <p class="note">Picking another file replaces this one. Preview, Benchmark and Add to queue all use it.</p>
     </div>
     <div class="stage">
@@ -49,6 +45,7 @@
         <div class="field"><label>Source filter</label><select id="srcPlugin"></select></div>
         <div class="field"><label>Colour matrix</label><select id="srcMatrix"></select></div>
         <div class="field"><label>VS threads (0 = auto)</label><input type="number" id="threads" min="0" max="64"></div>
+        <div class="field"><label>Frame cache limit, MB <span class="dim small">(0 = default)</span></label><input type="number" id="cacheMb" min="0" step="256" title="Caps VapourSynth's frame cache (core.max_cache_size). 4K float frames are ~100 MB each, so the default cache can reach several GB."></div>
       </div>
     </div>
   </div>
@@ -268,10 +265,10 @@
     </div>
   </div>
   <div class="body" id="paneSet">
-    <div class="setup" id="setupBox">
-      <h3 style="margin-top:4px">Components</h3>
-      <p class="note" id="setupIntro" style="margin-top:2px"></p>
-      <div id="setupList"></div>
+    <section class="scard wide setup" id="setupBox">
+      <h3>Components</h3>
+      <p class="note" id="setupIntro" style="display:none"></p>
+      <div id="setupList" class="compgrid"></div>
       <div class="row" style="margin-top:10px">
         <button class="primary" id="setupMissing">Install missing</button>
         <button id="setupSel">Install / update selected</button>
@@ -280,26 +277,49 @@
       </div>
       <div class="bar" id="setupBar" style="display:none"><i></i></div>
       <pre id="setupLog" style="display:none"></pre>
+    </section>
+    <div class="sgrid">
+      <section class="scard">
+        <h3>Tools</h3>
+        <div class="field"><label>vspipe</label><input type="text" id="sVspipe" spellcheck="false" placeholder="name or full path"></div>
+        <div class="field"><label>ffmpeg</label><input type="text" id="sFfmpeg" spellcheck="false" placeholder="name or full path"></div>
+        <div class="field"><label>Backend <span class="dim small" title="Applies to every model node in the pipeline">(all model nodes)</span></label><div class="backendbar"><select id="backendSel"></select><span id="backendSelNote" style="display:none"></span></div></div>
+      </section>
+      <section class="scard">
+        <h3>Output</h3>
+        <div class="field"><label>Name suffix <span class="dim small" title="Files are named &lt;name&gt;_&lt;model name&gt;. Text here goes before the model name; put {model} in it to place the name yourself.">?</span></label><input type="text" id="sSuffix" spellcheck="false"></div>
+        <div class="field"><label>Default preview comparison</label>
+          <select id="sCompare"><option value="slider">Slider</option><option value="click">A/B click</option><option value="side">Side by side</option><option value="zoom">Zoom sync</option></select></div>
+        <div class="field"><label>Model folders <span class="dim small">(one per line, scanned for .onnx)</span></label><textarea id="sModels" rows="3" spellcheck="false"></textarea></div>
+      </section>
+      <section class="scard">
+        <h3>Appearance</h3>
+        <div class="field"><label>Accent colour</label>
+          <div class="row" id="sAccentRow" style="gap:6px;flex-wrap:wrap"></div>
+          <div class="row" style="margin-top:8px">
+            <input type="color" id="sAccentPick" value="#0d66d0" title="Pick any colour">
+            <input type="text" id="sAccentHex" spellcheck="false" placeholder="#0d66d0" title="Type a hex colour">
+            <span id="sAccentPrev" title="Preview"></span>
+            <button class="small" id="sAccentReset">Reset</button>
+          </div></div>
+      </section>
+      <section class="scard">
+        <h3>Backup &amp; support</h3>
+        <div class="row" style="gap:6px;flex-wrap:wrap"><button class="small" id="sExport" title="Settings, presets, model notes and measured speeds as one file">Export settings</button>
+          <button class="small" id="sImport">Import settings</button><input type="file" id="sImportFile" accept=".json,application/json" style="display:none">
+          <button class="small" id="sDiag" title="Zip with versions, GPU info, settings, console and the latest job logs and scripts. It contains file paths from your settings and logs; check it before posting it publicly.">Diagnostics zip</button></div>
+        <details class="sadv"><summary>Advanced (PATH &amp; environment)</summary>
+          <div class="field"><label>Extra PATH entries <span class="dim small">(one per line, e.g. runtime DLL folders)</span></label><textarea id="sPath" rows="2" spellcheck="false"></textarea></div>
+          <div class="field"><label>Extra environment <span class="dim small">(KEY=VALUE per line)</span></label><textarea id="sEnv" rows="2" spellcheck="false"></textarea></div>
+        </details>
+      </section>
     </div>
-    <h3 style="margin:18px 0 6px;font-size:13px;text-transform:uppercase;letter-spacing:.8px;color:var(--dim);font-weight:600">Paths &amp; options</h3>
-    <div class="grid" style="grid-template-columns:1fr 1fr">
-      <div class="field"><label>vspipe (name or full path)</label><input type="text" id="sVspipe" spellcheck="false"></div>
-      <div class="field"><label>ffmpeg (name or full path)</label><input type="text" id="sFfmpeg" spellcheck="false"></div>
-    </div>
-    <div class="field" style="margin-top:10px"><label>Model folders (one per line, scanned recursively for .onnx)</label><textarea id="sModels" rows="3" spellcheck="false"></textarea></div>
-    <div class="field" style="margin-top:10px"><label>Extra PATH entries (one per line) &mdash; e.g. folders holding extra runtime DLLs the backends need</label><textarea id="sPath" rows="3" spellcheck="false"></textarea></div>
-    <div class="field" style="margin-top:10px"><label>Extra environment variables (KEY=VALUE per line) &mdash; e.g. ROCM_PATH, HSA_OVERRIDE_GFX_VERSION</label><textarea id="sEnv" rows="3" spellcheck="false"></textarea></div>
-    <div class="field" style="margin-top:10px"><label>Output name suffix <span class="dim small">(files are named &lt;name&gt;_&lt;model name&gt;; text here goes before the model name, or put {model} in it to place the name yourself)</span></label><input type="text" id="sSuffix" spellcheck="false"></div>
-    <div class="field" style="margin-top:10px"><label>Default preview comparison <span class="dim small">(you can also switch it in the preview toolbar)</span></label>
-      <select id="sCompare"><option value="slider">Slider (drag a divider between A and B)</option><option value="click">A/B click (click the image to flip between A and B)</option><option value="side">Side by side</option><option value="zoom">Zoom sync (shared zoom and pan)</option></select></div>
-    <div class="field" style="margin-top:14px"><label>Backup &amp; support</label>
-      <div class="row" style="gap:6px;flex-wrap:wrap"><button class="small" id="sExport" title="Settings, presets, model notes and measured speeds as one file">Export settings…</button>
-        <button class="small" id="sImport">Import settings…</button><input type="file" id="sImportFile" accept=".json,application/json" style="display:none">
-        <button class="small" id="sDiag" title="Zip with versions, GPU info, settings, console and the latest job logs and scripts">Download diagnostics…</button></div>
-      <span class="dim small">The diagnostics zip contains file paths from your settings and logs; check it before posting it publicly.</span></div>
-    <div id="sProbe" style="margin-top:12px"></div>
+    <details class="scard wide sdet"><summary>Detected environment</summary>
+      <div id="sProbe" style="margin-top:8px"></div>
+      <div class="row" style="margin-top:8px"><button class="small" id="sProbeBtn">Re-detect</button></div>
+    </details>
   </div>
-  <div class="foot"><button id="sProbeBtn">Re-detect</button><button class="primary" id="sSave">Save &amp; re-detect</button></div>
+  <div class="foot"><button class="primary" id="sSave">Save &amp; re-detect</button></div>
 </div></div>
 
 <script src="/static/js/000-state-head.js?v=__V__"></script>

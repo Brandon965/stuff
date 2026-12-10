@@ -169,6 +169,23 @@ Everything you set can be saved as a preset.
   (e.g. `ROCM_PATH=...`) without touching system settings.
 - The MIGX wrapper in vs-mlrt v15.3 always uses device 0.
 
+## Still images
+
+You can add a picture (PNG, JPEG, WebP, BMP, TIFF, JPEG 2000, JPEG XL, GIF) instead of a video.
+
+* **Reading:** the picture is opened with **BestSource** (`core.bs`, which decodes it through FFmpeg as a one-frame clip), so
+  BestSource must be installed (Settings > Install). Nothing else decodes pictures here.
+* **Writing:** the result is written as an 8-bit RGB **PNG** with **vsfpng** (`core.fpng`, installed from PyPI by *vsfpng PNG writer*
+  in Settings > Install; it needs Python 3.12+, which the portable VapourSynth has). The file is named `<picture>_<model>.png`, next to
+  the picture or in the output folder, like a video.
+* **Previews** of a picture are written the same way, straight from VapourSynth as lossless RGB PNGs (no video pipe, no ffmpeg), so
+  the source and result compare exactly. The *Frames* box is switched off (a picture has one frame) and the timeline shows
+  "still image".
+* **Colour:** with no post filters the picture goes from the model's RGB straight to RGB24 (no chroma subsampling). Pre/post filters
+  are written for video, so they get a YUV 4:4:4 copy; it is converted back to RGB24 at the end. 16-bit pictures are written as 8-bit.
+* The codec, container, bit depth and frame-rate settings do not apply to pictures. The output *Resize* setting does.
+
+
 ## FFV1 (lossless) export
 
 Pick **FFV1 (lossless, CPU)** as the encoder. It is intra-only with per-slice CRCs and always goes into Matroska
@@ -262,3 +279,7 @@ Settings → *Export* writes settings, presets, model library and speed data to 
 - `app.py` Flask server and job worker; `vsgen.py` script generator; `qutil.py` queue ordering; `estimate.py` size/time estimates; `consolelog.py` unified log.
 - `static/index.html` markup only, `static/css/app.css`, `static/js/NNN-*.js` classic scripts loaded in numeric order (they share one global scope).
 - `tests/` run `python -m unittest discover -s tests` (no VapourSynth, ffmpeg or GPU needed).
+
+## Frame cache limit
+
+*Frame cache limit (MB)* next to *VS threads* caps VapourSynth's frame cache (`core.max_cache_size`; 0 = VapourSynth's default). 4K float frames are ~100 MB each, so the default cache plus one frame per thread can use many GB. For less RAM: lower the cache limit and the thread count, use FP16, and run temporal filters before the model (on the smaller frames).

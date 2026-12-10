@@ -11,7 +11,9 @@ function tlFrameAt(clientX) {
 const tlTick = t => { t = Math.round(t); const hh = Math.floor(t / 3600), mm = Math.floor(t / 60) % 60, ss = t % 60; return (hh ? hh + ":" + String(mm).padStart(2, "0") : mm) + ":" + String(ss).padStart(2, "0"); };
 function tlDraw() {
   tlBar.replaceChildren(); tlBar.classList.toggle("off", !tl.info);
-  if (!tl.info) { tlBar.append(el("div", { class: "msg" }, tl.busy ? "Reading the video …" : (tl.err || "Add an input video to get a timeline."))); $("#tlTime").textContent = ""; return; }
+  const still = !!(tl.info && tl.info.image);                 // a picture: one frame, so a frame range makes no sense
+  $("#pvCount").disabled = still; if (still) $("#pvCount").value = 1;
+  if (!tl.info) { tlBar.append(el("div", { class: "msg" }, tl.busy ? "Reading the video …" : (tl.err || "Add an input video or image to get a timeline."))); $("#tlTime").textContent = ""; return; }
   const dur = tl.info.duration, steps = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600];
   const w = tlBar.clientWidth || 600, want = Math.max(2, Math.floor(w / 90));
   const step = steps.find(s => dur / s <= want) || 3600;
@@ -24,6 +26,7 @@ function tlTime() {
   if (!tl.info) return;
   const f = Number($("#pvFrame").value) || 0, head = $("#tlHead");
   if (head) head.style.left = tlX(f) + "%";
+  if (tl.info.image) { $("#tlTime").textContent = `still image${tl.info.width ? " · " + tl.info.width + "×" + tl.info.height : ""}`; return; }
   $("#tlTime").textContent = `frame ${f} · ${tlFmt(f / tl.info.fps)} / ${tlFmt(tl.info.duration)} · ${tl.info.fps.toFixed(3).replace(/\.?0+$/, "")} fps · ${tl.info.frames} frames`;
 }
 async function tlLoad() {

@@ -86,7 +86,11 @@ COMPONENTS = [
      "assets": [[r"^scripts\..*\.7z$"]],
      "desc": "The vs-mlrt Python wrapper the generated scripts import."},
     {"id": "bestsource", "name": "BestSource (source filter)", "needs_vs": True, "repo": BS_REPO,
-     "desc": "Frame-accurate video source plugin (core.bs)."},
+     "desc": "Frame-accurate video source plugin (core.bs). It also opens still images (PNG, JPEG, WebP ...), "
+             "which is how the app reads a picture."},
+    {"id": "vsfpng_wheel", "name": "vsfpng PNG writer (pip wheel)", "needs_vs": True,
+     "desc": "vsfpng from PyPI (core.fpng, Python 3.12+): fast PNG writer. When the input is a still image the upscaled "
+             "result and the previews are written as PNG files with it (8-bit RGB)."},
     {"id": "edgemasks_wheel", "tab": "plugins", "name": "EdgeMasks (edge masks for texture transfer, pip wheel)", "needs_vs": True,
      "desc": "vapoursynth-edgemasks from PyPI (core.edgemasks, Python 3.12+): the edge-mask plugin that replaced "
              "TCanny. Used by the Texture / detail transfer filter to protect edges."},
@@ -569,7 +573,7 @@ def _system_has(cid: str, env: dict) -> bool:
         return bool((env.get("pymods") or {}).get("degrain"))
     return {"bestsource": "bs", "ort_wheel": "ort", "ncnn_wheel": "ncnn", "migx_wheel": "migx",
             "bm3d_wheel": "bm3d", "bm3dvk2_wheel": "bm3dvk2", "bifrost_wheel": "bifrost",
-            "knlm_wheel": "knlm", "mvtools_wheel": "mv", "dotkill_wheel": "dotkill", "zsmooth_wheel": "zsmooth",
+            "knlm_wheel": "knlm", "vsfpng_wheel": "fpng", "mvtools_wheel": "mv", "dotkill_wheel": "dotkill", "zsmooth_wheel": "zsmooth",
             "deblock_wheel": "deblock", "vszip_wheel": "vszip", "feel_wheel": "vsfeel",
             "edgemasks_wheel": "edgemasks"}.get(cid) in ns
 
@@ -881,6 +885,7 @@ WHEELS = {
     "bifrost_wheel": ("vapoursynth-bifrost", "bifrost.dll"),
     "mvtools_wheel": ("vapoursynth-mvtools", "mvtools.dll"),
     "dotkill_wheel": ("vapoursynth-dotkill", "dotkill.dll"),
+    "vsfpng_wheel": ("vsfpng", None),
     "knlm_wheel": ("vapoursynth-knlmeanscl", None),
     "temporalfix": ("vs-temporalfix", None),      # pure Python: no plugin DLL to move aside
     "vsjetpack_wheel": ("vsjetpack", None),
@@ -1015,6 +1020,7 @@ INSTALLERS = {
     "knlm_wheel": lambda: _install_wheel("knlm_wheel"),
     "mvtools_wheel": lambda: _install_wheel("mvtools_wheel"),
     "dotkill_wheel": lambda: _install_wheel("dotkill_wheel"),
+    "vsfpng_wheel": lambda: _install_wheel("vsfpng_wheel"),
     "zsmooth_wheel": lambda: _install_wheel("zsmooth_wheel"),
     "deblock_wheel": lambda: _install_wheel("deblock_wheel"),
     "vszip_wheel": lambda: _install_wheel("vszip_wheel"),

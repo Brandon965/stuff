@@ -14,7 +14,7 @@ async function fsLoad(path) {
         list.append(el("label", { class: "fsitem", ondblclick: () => { fsSel.clear(); fsSel.add(e.path); $("#fsAdd").click(); } }, cb, e.name, el("span", { class: "sz" }, e.size_mb + " MB")));
       }
     });
-    if (!r.entries.length) list.append(el("div", { class: "empty" }, "No video files here."));
+    if (!r.entries.length) list.append(el("div", { class: "empty" }, "No video or image files here."));
   } catch (e) { $("#fsList").textContent = e.message; }
 }
 function addInputs(paths) { if (!paths.length) return; $("#inputs").value = paths[0]; changed(); }      // replaces the current input

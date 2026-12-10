@@ -60,6 +60,7 @@ DEFAULT_SETTINGS = {
     "extra_path": "",              # one directory per line, prepended to PATH (e.g. HIP/MIGraphX bin)
     "extra_env": "",               # KEY=VALUE per line (e.g. ROCM_PATH=..., HSA_OVERRIDE_GFX_VERSION=...)
     "compare_mode": "slider",      # preview comparison: "slider" (drag a divider) or "click" (click to switch A/B)
+    "accent_color": "#0d66d0",     # signature accent colour (#rrggbb) used by the UI theme
 }
 _lock = threading.RLock()
 
@@ -82,6 +83,8 @@ def get_settings() -> dict:
     s.update(load_json(SETTINGS_FILE, {}))
     if s.get("output_suffix") == " [upscaled]":     # the old default: names are now <name>_<model>
         s["output_suffix"] = ""
+    if not re.fullmatch(r"#[0-9a-fA-F]{6}", str(s.get("accent_color") or "")):
+        s["accent_color"] = DEFAULT_SETTINGS["accent_color"]
     return s
 
 
@@ -377,6 +380,51 @@ def exit_hint(rc: int | None) -> str:
     return f"exit code 0x{u:08X}" + (f" = {known[u]}" if u in known else "")
 
 
+def _run_png_writer(job, spawn_vspipe, wait_for_report, mode: str, tag: str, png: Path):
+    """Run the script for a still image: vspipe renders its one frame and vsfpng (core.fpng.Write, called by the script)
+    writes it to `png` as an RGB PNG. No y4m pipe and no ffmpeg are involved. Returns the script's clip report."""
+    png.unlink(missing_ok=True)
+    p, report, t = spawn_vspipe(mode, tag, ["-a", f"png_out={png}"], ".")
+    info = wait_for_report(job, p, report)
+    p.wait()
+    t.join(2)
+    if job.cancel.is_set():
+        return None
+    if not info or p.returncode != 0 or not png.exists() or png.stat().st_size == 0:
+        h = exit_hint(p.returncode)
+        if h:
+            job.logline("[vspipe] " + h)
+        raise RuntimeError(f"vspipe failed while writing the {tag} image" + (f" ({h})" if h else "") + " - see log")
+    return info
+
+
+def run_image_preview(job, spawn_vspipe, wait_for_report, started) -> None:
+    """Preview of a still image: the source side and the result side, both as lossless PNGs written by vsfpng."""
+    for tag, mode in (("src", "preview_src"), ("out", "preview_out")):
+        png = JOBS_DIR / job.id / f"{tag}.png"
+        info = _run_png_writer(job, spawn_vspipe, wait_for_report, mode, tag, png)
+        if info is None:
+            return
+        job.result[f"{tag}_size"] = f"{info['width']}x{info['height']}"
+        job.result[f"{tag}_img"] = f"/api/jobs/{job.id}/file/{tag}.png"
+        job.result["init_seconds"] = round(time.time() - started, 1)
+
+
+def run_image_encode(job, spawn_vspipe, wait_for_report, started) -> None:
+    """Upscale a still image and write <name>_<model>.png next to it (or in the output folder)."""
+    out = out_path_for(job, "png")
+    partial = out.with_name(out.stem + ".partial.png")
+    job.output = str(out)
+    info = _run_png_writer(job, spawn_vspipe, wait_for_report, "encode", "encode", partial)
+    if info is None:
+        partial.unlink(missing_ok=True)
+        return
+    job.result["out_size"] = f"{info['width']}x{info['height']}"
+    job.progress["total"] = job.progress["frame"] = 1
+    partial.replace(out)
+    job.result["seconds"] = round(time.time() - started, 1)
+
+
 def run_range_preview(job, spawn_vspipe, wait_for_report, env, ffmpeg, jobdir, started, frame, count):
     """Preview of `count` consecutive frames: the source side and the result side each become a short MP4 (played and
     compared in the browser) plus a PNG of the first frame (so the still-image compare modes keep working)."""
@@ -537,6 +585,8 @@ def run_job(job: Job) -> None:
     if job.kind == "preview":
         frame = int(job.extra.get("frame", 0))
         count = int(job.extra.get("count", 1) or 1)
+        if vsgen.is_image(job.input):
+            return run_image_preview(job, spawn_vspipe, wait_for_report, started)
         if count > 1:
             return run_range_preview(job, spawn_vspipe, wait_for_report, env, ffmpeg, jobdir, started, frame, count)
         for tag, mode in (("src", "preview_src"), ("out", "preview_out")):
@@ -575,6 +625,8 @@ def run_job(job: Job) -> None:
         return
 
     # ---------------- encode ----------------
+    if vsgen.is_image(job.input):
+        return run_image_encode(job, spawn_vspipe, wait_for_report, started)
     out = out_path_for(job, vsgen.effective_container(job.cfg))
     partial = out.with_name(out.stem + ".partial" + out.suffix)
     job.output = str(out)
@@ -683,6 +735,9 @@ def index():
     root = Path(app.static_folder)
     v = int(max(f.stat().st_mtime for f in [root / "index.html", *root.glob("css/*.css"), *root.glob("js/*.js")]))
     html = (root / "index.html").read_text(encoding="utf-8").replace("__V__", str(v))
+    # <<ACCENT>> is replaced by a small script that applies the saved signature colour at first paint
+    accent = get_settings()["accent_color"]
+    html = html.replace("<<ACCENT>>", f"<script>try{{document.documentElement.style.setProperty('--accent','{accent}')}}catch(e){{}}</script>")
     return Response(html, mimetype="text/html", headers={"Cache-Control": "no-cache"})
 
 
@@ -750,6 +805,15 @@ def video_info(raw: str) -> dict:
     except Exception as e:
         raise VInfoError(f"ffmpeg failed: {e}", 500)
     txt = r.stderr or ""
+    if vsgen.is_image(str(p)):                       # a still image: one frame, no duration
+        v = re.search(r"Stream #\d+:\d+[^\n]*?: Video:[^\n]*", txt)
+        size = re.search(r"[\s,](\d{1,5})x(\d{1,5})[\s,\[]", v[0]) if v else None
+        if not v:
+            raise VInfoError("ffmpeg could not read this image")
+        info = {"duration": 0.04, "fps": 25.0, "frames": 1, "image": True,
+                "width": int(size[1]) if size else None, "height": int(size[2]) if size else None}
+        _vinfo_cache[key] = info
+        return info
     m = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", txt)
     dur = int(m[1]) * 3600 + int(m[2]) * 60 + float(m[3]) if m else 0.0
     v = re.search(r"Stream #\d+:\d+[^\n]*?: Video:[^\n]*", txt)
@@ -794,7 +858,8 @@ def api_thumb():
             abort(503)
         THUMB_DIR.mkdir(parents=True, exist_ok=True)
         tmp = f.with_suffix(f".{uuid.uuid4().hex[:6]}.part")
-        cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-ss", f"{t:.3f}", "-i", str(p), "-an", "-sn", "-dn",
+        seek = [] if vsgen.is_image(str(p)) else ["-ss", f"{t:.3f}"]
+        cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", *seek, "-i", str(p), "-an", "-sn", "-dn",
                "-frames:v", "1", "-vf", f"scale={w}:-2:flags=bilinear", "-q:v", "5", "-f", "mjpeg", "-y", str(tmp)]
         with _thumb_slots:
             try:
@@ -1026,7 +1091,9 @@ try:
     try: root.attributes("-topmost", True)
     except Exception: pass
     kw = {"title": "Select the input video", "filetypes": [
+        ("Video and image files", "*.mkv *.mp4 *.avi *.mov *.webm *.m2ts *.ts *.wmv *.flv *.mpg *.mpeg *.m4v *.ogm *.vob *.png *.jpg *.jpeg *.bmp *.webp *.tif *.tiff *.jp2 *.jxl *.gif"),
         ("Video files", "*.mkv *.mp4 *.avi *.mov *.webm *.m2ts *.ts *.wmv *.flv *.mpg *.mpeg *.m4v *.ogm *.vob"),
+        ("Images", "*.png *.jpg *.jpeg *.bmp *.webp *.tif *.tiff *.jp2 *.jxl *.gif"),
         ("All files", "*.*")]}
     if init and os.path.isdir(init): kw["initialdir"] = init
     f = filedialog.askopenfilename(**kw)
@@ -1081,7 +1148,8 @@ def api_fs():
         path = path.parent
     if not path.is_dir():
         return jsonify({"error": "not a directory"}), 400
-    exts = {".mkv", ".mp4", ".avi", ".mov", ".webm", ".m2ts", ".ts", ".wmv", ".flv", ".mpg", ".mpeg", ".m4v", ".ogm", ".vob"}
+    exts = {".mkv", ".mp4", ".avi", ".mov", ".webm", ".m2ts", ".ts", ".wmv", ".flv", ".mpg", ".mpeg", ".m4v", ".ogm", ".vob",
+            *vsgen.IMAGE_EXTS}
     entries = []
     try:
         for e in sorted(path.iterdir(), key=lambda x: (not x.is_dir(), x.name.lower())):
@@ -1127,7 +1195,7 @@ def api_jobs_create():
     targets = inputs if kind == "encode" else inputs[:1]
     for inp in targets:
         j = Job(kind, cfg, inp, frames=int(d.get("frames", 120)), frame=int(d.get("frame", 0)),
-              count=max(1, min(int(d.get("count", 1) or 1), 480)), stages=bool(d.get("stages")))
+              count=1 if vsgen.is_image(inp) else max(1, min(int(d.get("count", 1) or 1), 480)), stages=bool(d.get("stages")))
         enqueue(j, front=(kind != "encode"))
         created.append(j.id)
     return jsonify({"ids": created})

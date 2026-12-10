@@ -24,7 +24,8 @@ function updateModelNote() {
 function renderBackends() {
   const sel = $("#backendSel");
   fillSelect(sel, S.backends.map(b => { const av = backendAvail(b); return { value: b.id, label: b.name + (av === true ? "  ✓" : av === false ? "  ✗" : "") }; }), cfg.model.backend);
-  sel.onchange = () => { cfg.model.backend = sel.value; renderBackends(); changed(); };
+  // Settings > Backend: the choice applies to every model node in the pipeline
+  sel.onchange = () => { (cfg.chain || []).forEach(n => { if (n.type === "model") n.backend = sel.value; }); cfg.model.backend = sel.value; renderBackends(); renderStrip(); changed(); };
   sel.title = (S.backends.find(x => x.id === sel.value) || {}).desc || "";
   const b = S.backends.find(x => x.id === cfg.model.backend) || S.backends[0];
   const av = backendAvail(b);

@@ -48,6 +48,7 @@ setInterval(async () => {
 
 async function init() {
   S = await api("/api/state");
+  applyAccent((S.settings && S.settings.accent_color) || ACCENT_DEFAULT);
   let saved = null; try { saved = JSON.parse(localStorage.getItem("vsu.cfg") || "null"); } catch {}
   cfg = mergeDeep(S.default_config, saved?.cfg || {});
   cfg.pre = saved?.cfg?.pre || []; cfg.post = saved?.cfg?.post || []; if (saved?.cfg?.chain) cfg.chain = JSON.parse(JSON.stringify(saved.cfg.chain)); else delete cfg.chain;

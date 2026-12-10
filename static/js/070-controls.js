@@ -12,6 +12,7 @@ function bindAll() {
   bind("#srcPlugin", () => cfg.source.plugin, e => cfg.source.plugin = e.value, "change");
   bind("#srcMatrix", () => cfg.source.matrix, e => cfg.source.matrix = e.value, "change");
   bind("#threads", () => cfg.threads, e => cfg.threads = num(e));
+  bind("#cacheMb", () => cfg.cache_mb || 0, e => cfg.cache_mb = num(e));
   bind("#tile", () => cfg.model.tile, e => cfg.model.tile = num(e));
   bind("#overlap", () => cfg.model.overlap, e => cfg.model.overlap = num(e));
   bind("#ioFmt", () => cfg.model.io_format, e => cfg.model.io_format = e.value, "change");
@@ -60,7 +61,7 @@ function loadConfigIntoUI() {
 }
 function bindAllValues() {
   const set = (id, v) => { $(id).value = v; };
-  set("#srcPlugin", cfg.source.plugin); set("#srcMatrix", cfg.source.matrix); set("#threads", cfg.threads);
+  set("#srcPlugin", cfg.source.plugin); set("#srcMatrix", cfg.source.matrix); set("#threads", cfg.threads); set("#cacheMb", cfg.cache_mb || 0);
   set("#tile", cfg.model.tile); set("#overlap", cfg.model.overlap); set("#ioFmt", cfg.model.io_format);
   set("#rsMode", cfg.output.resize_mode); set("#rsHeight", cfg.output.height); set("#rsScale", cfg.output.scale); set("#rsKernel", cfg.output.kernel);
   set("#container", cfg.encode.container); set("#codec", cfg.encode.codec); set("#quality", cfg.encode.quality);
