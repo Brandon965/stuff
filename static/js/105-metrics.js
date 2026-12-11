@@ -1,12 +1,18 @@
 /* ------------------------------------------------------------------ compare metrics: PSNR / SSIM / difference heat map (all in the browser) */
 const MET = new Map();
 function loadImg(url) { return new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error("image load failed")); i.src = url; }); }
+const MET_UNAVAIL = { psnr: NaN, ssim: NaN, mad: NaN, heat: null, w: 0, h: 0 };      // one side could not be decoded here
 // Both frames are scaled to B's size (capped at 960 wide), so a smaller source is plainly upscaled by the browser first.
+// If either picture cannot be decoded (a huge or odd-colour-space frame, a file deleted meanwhile), the metrics are
+// reported as unavailable instead of rejecting: the compare view then still shows the pictures and says why.
 async function metricsFor(A, B) {
   const key = A.img + "|" + B.img;
   if (MET.has(key)) return MET.get(key);
   const job = (async () => {
-    const [ia, ib] = await Promise.all([loadImg(A.img), loadImg(B.img)]);
+    if (!A.img || !B.img) return MET_UNAVAIL;
+    let ia, ib;
+    try { [ia, ib] = await Promise.all([loadImg(A.img), loadImg(B.img)]); } catch { return MET_UNAVAIL; }
+    if (!ia.naturalWidth || !ib.naturalWidth) return MET_UNAVAIL;
     const k = Math.min(1, 960 / ib.naturalWidth), w = Math.max(8, Math.round(ib.naturalWidth * k)), h = Math.max(8, Math.round(ib.naturalHeight * k));
     const grab = im => { const c = document.createElement("canvas"); c.width = w; c.height = h; const x = c.getContext("2d", { willReadFrequently: true }); x.imageSmoothingEnabled = true; x.imageSmoothingQuality = "high"; x.drawImage(im, 0, 0, w, h); return x.getImageData(0, 0, w, h).data; };
     const da = grab(ia), db = grab(ib), n = w * h, ya = new Float32Array(n), yb = new Float32Array(n);
@@ -34,4 +40,4 @@ async function metricsFor(A, B) {
   if (MET.size > 40) MET.delete(MET.keys().next().value);
   return job;
 }
-function metricsText(m) { return `PSNR ${isFinite(m.psnr) ? m.psnr.toFixed(2) + " dB" : "∞ (identical)"} · SSIM ${m.ssim.toFixed(4)} · mean Δ ${m.mad.toFixed(2)}/255`; }
+function metricsText(m) { return m && m.heat ? `PSNR ${isFinite(m.psnr) ? m.psnr.toFixed(2) + " dB" : "∞ (identical)"} · SSIM ${m.ssim.toFixed(4)} · mean Δ ${m.mad.toFixed(2)}/255` : "metrics unavailable (a picture could not be loaded)"; }

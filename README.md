@@ -148,7 +148,7 @@ benchmark under it, and the queue and log are on the right.
    mdering, Deblock = Deblock_QED / AutoDeblock) come from
    [Selur/VapoursynthScriptsInHybrid](https://github.com/Selur/VapoursynthScriptsInHybrid). Install **Selur's Hybrid
    scripts** in *Settings > Plugins & filters*: it downloads the scripts from GitHub into `vs-scripts/selur_hybrid`
-   and also installs the plugins they use (MVTools, zsmooth, deblock, vszip, vsfeel). The repository states no licence,
+   and also installs the plugins they use (MVTools, zsmooth, deblock, vszip, vsfeel, fmtconv). The repository states no licence,
    so the scripts are fetched onto your computer rather than bundled here. They work on integer YUV (8-16 bit) and are
    best used as pre filters.
 3. **Render preview** renders one frame through the whole chain (with a before/after slider).
@@ -283,3 +283,32 @@ Settings → *Export* writes settings, presets, model library and speed data to 
 ## Frame cache limit
 
 *Frame cache limit (MB)* next to *VS threads* caps VapourSynth's frame cache (`core.max_cache_size`; 0 = VapourSynth's default). 4K float frames are ~100 MB each, so the default cache plus one frame per thread can use many GB. For less RAM: lower the cache limit and the thread count, use FP16, and run temporal filters before the model (on the smaller frames).
+
+## Live preview
+
+While a preview range or a render is running, the newest frames can be watched as they come out of the pipeline. ffmpeg writes a small JPEG (640 px wide) as a second output: every frame for previews, every other frame for renders. A running preview shows itself over the compare box (with *Hide* to dismiss it); for a render press **Live** on its queue card. Switch it off in *Settings > Output > Live preview while rendering* if you want ffmpeg to do nothing extra. It never changes the real output file, and the JPEG is deleted when the job ends.
+
+## Warm previews and the index cache
+
+**Model stays loaded.** The first preview starts a background worker (a vspipe running `warmd.py`). It builds the part of the
+script that does not depend on the frame number (source, filters, model, convert) once and keeps it, so the next preview of
+the same pipeline only picks the new frame(s): no re-opening of the source, no model load. Change a filter or the model and
+that pipeline is built again; the last few pipelines are kept (source side + a few result sides). The worker leaves by
+itself after *Settings > Tools > Keep model loaded* minutes without a preview (0 = off: every preview starts fresh like
+before), is unloaded when a render or benchmark starts (they need the GPU memory) or the settings are saved, and can be
+unloaded by hand with *Unload now*. It holds GPU/RAM while it is loaded. The worker connects back to the app over a local
+port (`vspipe -a port=...`), prints a heartbeat to the job log while it loads, and writes `data/warm/warmd.log` step by step.
+If it cannot start (or does not connect within 30 s) the job log says why, that preview runs the normal way, and it is not
+tried again until you press *Unload now* or save the settings.
+
+**Index cache.** Source indexes are now written to `data/index/` with one file per source file, size and date (BestSource
+`cachemode=4`, L-SMASH `.lwi`, FFMS2 `.ffindex`), instead of wherever the plugin's default put them. An unchanged file is
+never indexed twice, previews and renders share the same index, and an edited file is indexed again. Existing indexes in the
+old places are not reused (one more indexing pass per file).
+
+## Live frames while rendering
+
+While a frame-range preview or an export runs, the newest frames appear in the preview box as they come out of the pipeline
+(a small JPEG that ffmpeg refreshes every other frame for exports, every frame for range previews). It shows by itself;
+**Hide** (or the **Live** button on the job card) turns it off for that job, and *Settings -> Live preview while rendering*
+stops ffmpeg from writing the JPEG at all.

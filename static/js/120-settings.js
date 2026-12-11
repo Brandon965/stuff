@@ -54,6 +54,7 @@ function openSettings() {
   const s = S.settings;
   $("#sVspipe").value = s.vspipe; $("#sFfmpeg").value = s.ffmpeg; $("#sModels").value = s.models_dirs.join("\n");
   $("#sPath").value = s.extra_path; $("#sEnv").value = s.extra_env; $("#sSuffix").value = s.output_suffix; $("#sCompare").value = s.compare_mode || "slider";
+  $("#sWarm").value = s.warm_minutes ?? 10; warmStatus();
   renderAccentRow(); applyAccent(s.accent_color || ACCENT_DEFAULT); renderBackends();
   renderProbe(); $("#setModal").classList.add("on");
   openSetup();
@@ -62,7 +63,7 @@ $("#btnSettings").onclick = () => { openSettings(); showTab("set"); };
 $("#setClose").onclick = () => $("#setModal").classList.remove("on");
 async function applyEnv(r) { S.settings = r.settings ?? S.settings; if (S.settings && S.settings.accent_color) applyAccent(S.settings.accent_color); S.env = r.env ?? r; if (r.models) S.models = r.models; renderChips(); renderProbe(); renderModels(); renderBackends(); setupAdders(); renderChain("pre"); renderChain("post"); renderCompare(); }
 $("#sSave").onclick = async () => {
-  const body = { vspipe: $("#sVspipe").value.trim(), ffmpeg: $("#sFfmpeg").value.trim(), models_dirs: $("#sModels").value, extra_path: $("#sPath").value, extra_env: $("#sEnv").value, output_suffix: $("#sSuffix").value, compare_mode: $("#sCompare").value, accent_color: normHex($("#sAccentHex").value) || ACCENT_DEFAULT };
+  const body = { vspipe: $("#sVspipe").value.trim(), ffmpeg: $("#sFfmpeg").value.trim(), models_dirs: $("#sModels").value, extra_path: $("#sPath").value, extra_env: $("#sEnv").value, output_suffix: $("#sSuffix").value, warm_minutes: Math.max(0, Number($("#sWarm").value) || 0), compare_mode: $("#sCompare").value, accent_color: normHex($("#sAccentHex").value) || ACCENT_DEFAULT };
   $("#sProbe").textContent = "Detecting…"; await applyEnv(await api("/api/settings", { method: "POST", body })); setPvMode(S.settings.compare_mode || "slider");
 };
 $("#sAccentPick").oninput = e => { const h = normHex(e.target.value) || ACCENT_DEFAULT; $("#sAccentHex").value = h; applyAccent(h); };
@@ -82,3 +83,12 @@ $("#sImportFile").onchange = async e => {
     toast("Imported: " + d.imported.join(", ") + ". Reloading…", "ok", { ms: 2500 }); setTimeout(() => location.reload(), 1200);
   } catch (err) { toast(err.message, "bad"); }
 };
+
+async function warmStatus() {
+  const t = $("#sWarmState"); if (!t) return;
+  try {
+    const w = await api("/api/warm");
+    t.textContent = w.alive ? (w.busy ? "working now" : "model loaded") : (w.failed ? "could not start: previews run the normal way (" + w.failed.slice(0, 160) + ")" : "not loaded");
+  } catch { t.textContent = ""; }
+}
+$("#sWarmStop").onclick = async () => { try { await api("/api/warm/stop", { method: "POST", body: {} }); } catch {} warmStatus(); };

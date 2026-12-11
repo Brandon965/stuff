@@ -57,5 +57,5 @@
   window.openFly = show;
   render();
   renderCompare();
-  window.addEventListener("load", () => cvPoll(true));      // not setTimeout 0: the next script file may not have loaded yet
+  window.addEventListener("load", () => cvPoll());        // not setTimeout 0: the next script file may not have loaded yet
 })();

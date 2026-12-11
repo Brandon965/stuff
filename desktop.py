@@ -29,7 +29,7 @@ BASE = Path(__file__).parent.resolve()
 DATA = BASE / "data"
 TITLE = "VS Upscale"
 VIDEO_TYPES = ("Video files (*.mkv;*.mp4;*.avi;*.mov;*.webm;*.m2ts;*.ts;*.wmv;*.flv;*.mpg;*.mpeg;*.m4v;*.ogm;*.vob)",
-               "All files (*.*)")
+               "Image files (*.webp;*.png;*.jpg;*.jpeg)")
 
 
 def redirect_std_streams() -> None:

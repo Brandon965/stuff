@@ -38,9 +38,10 @@ async function tlLoad() {
   catch (e) { if (tl.path === p) tl.err = "Timeline unavailable: " + e.message; }
   if (tl.path === p) { tl.busy = false; tlDraw(); }
 }
-function tlSetFrame(f) {
+function tlSetFrame(f, showSource) {
   f = Math.max(0, Math.min(tlFrames() ? tlFrames() - 1 : f, f));
   $("#pvFrame").value = f; changed(); tlTime();
+  if (showSource && tl.info) pvShowSource(f);        // a click on the timeline also shows that frame in the preview
 }
 let tlTimer = 0, tlDown = false, tlSeq = 0;
 function tlHover(e) {
@@ -65,7 +66,7 @@ function tlHover(e) {
   }, 110);
 }
 tlBar.addEventListener("pointermove", tlHover);
-tlBar.addEventListener("pointerdown", e => { if (!tl.info) return; tlDown = true; tlBar.setPointerCapture(e.pointerId); tlSetFrame(tlFrameAt(e.clientX)); });
+tlBar.addEventListener("pointerdown", e => { if (!tl.info) return; tlDown = true; tlBar.setPointerCapture(e.pointerId); tlSetFrame(tlFrameAt(e.clientX), true); });
 const tlUp = () => { tlDown = false; };
 tlBar.addEventListener("pointerup", tlUp); tlBar.addEventListener("pointercancel", tlUp);
 tlBar.addEventListener("pointerleave", () => { if (tlDown) return; tlPop.style.display = "none"; clearTimeout(tlTimer); tlSeq++; const hov = $("#tlHov"); if (hov) hov.style.display = "none"; });

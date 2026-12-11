@@ -17,6 +17,51 @@ function updatePvStatus(extra) {
   $("#btnPvMulti").disabled = pvPending.size > 0;
   if (extra) $("#pvStatus").textContent = extra;
 }
+/* ------------------------------------------------------------------ source frame on the timeline
+   Clicking / dragging the timeline asks for that frame of the source alone (no model, no filters) and shows it as
+   side A in the preview. Requests are coalesced: while one renders, only the newest frame is kept. */
+let pvSrcJob = null, pvSrcWant = null, pvSrcTimer = 0, pvSrcFrame = 0, pvSrcShown = -1, pvSrcFps = 24;
+function pvShowSource(frame) {
+  pvSrcWant = Math.max(0, Math.round(Number(frame) || 0));
+  if (pvSrcJob) return;                       // the running one will pick up the newest frame when it finishes
+  pvSrcRequest();
+}
+function pvSrcRequest() {
+  clearTimeout(pvSrcTimer);
+  const frame = pvSrcWant; pvSrcWant = null;
+  if (frame == null) return;
+  if (pvSrcShown >= 0 && Math.abs(frame - pvSrcShown) < pvSrcFps / 2) return;   // same picture (the track head moves by a few frames)
+  pvSrcFrame = frame;
+  submit("preview", { frame, count: 1, src_only: true }).then(ids => {
+    if (!ids || !ids.length) { pvSrcJob = null; return; }
+    pvSrcJob = ids[0]; selJob = ids[0]; pvPending.set(ids[0], { label: "source", frame, count: 1 });
+    updatePvStatus(`Reading source frame ${frame}…`);
+    poll_now();
+  }).catch(() => { pvSrcJob = null; });
+}
+function pvSourceDone(j) {
+  pvSrcJob = null;
+  if (j.status === "done" && j.result.src_img) {
+    pvSrcShown = pvSrcFrame;                 // one frame is already on screen: the next request waits for a real step
+    pvSrcFps = Math.max(1, Number(j.result.fps) || 24);
+    const e = { id: j.id, label: "source", frame: pvSrcFrame, img: j.result.out_img || j.result.src_img,
+      size: j.result.out_size || j.result.src_size, srcImg: j.result.src_img, srcSize: j.result.src_size, frames: 1, fps: 24 };
+    if (!pvHist.some(x => x.id === e.id)) pvHist.push(e);
+    if (pvHist.length > 24) pvHist.shift();
+    // The clicked frame becomes side A and a finished result stays on side B, so a click on the timeline shows the
+    // original against the upscale. (It used to become B itself - a source against the source - which also hid the
+    // result the user had just rendered.)
+    const prevB = pvEntry(pvB);
+    pvA = e.id;
+    if (!prevB) { pvB = e.id; pvShowA = true; }          // nothing rendered yet: both sides are this frame
+    renderCompare();
+    updatePvStatus("");
+  } else if (j.status === "failed" || j.status === "cancelled") {
+    updatePvStatus("Could not read that frame — see the log.");
+  }
+  if (pvSrcWant != null) pvSrcTimer = setTimeout(pvSrcRequest, 40);   // a newer frame was asked for meanwhile
+}
+window.pvSourceDebug = () => ({ job: pvSrcJob, want: pvSrcWant, frame: pvSrcFrame, pending: [...pvPending.entries()].map(([k, v]) => k + ":" + v.label), res: (j => j ? j.result : null)(pvSrcJob && jobs.find(x => x.id === pvSrcJob)), jobs: jobs.map(x => x.id + ":" + x.status + ":" + (x.result && x.result.out_img || "-")) });
 // paths: one or more model paths; each becomes its own preview job (the server runs them one after another)
 async function startPreview(paths) {
   const frame = Number($("#pvFrame").value || 0);
@@ -42,11 +87,12 @@ function checkPreview() {
     if (!j) { pvPending.delete(id); continue; }
     if (j.status === "done") {
       pvPending.delete(id);
+      if (meta.label === "source") { pvSourceDone(j); continue; }
       pvHist.push({ id, label: meta.label, frame: meta.frame, img: j.result.out_img, size: j.result.out_size, srcImg: j.result.src_img, srcSize: j.result.src_size,
         video: j.result.out_video, srcVideo: j.result.src_video, frames: j.result.frames || 1, fps: j.result.fps || 24 });
       if (pvHist.length > 24) pvHist.shift();
       added = pvHist[pvHist.length - 1];
-    } else if (j.status === "failed" || j.status === "cancelled") { pvPending.delete(id); failed++; }
+    } else if (j.status === "failed" || j.status === "cancelled") { pvPending.delete(id); if (meta.label === "source") pvSourceDone(j); else failed++; }
   }
   if (added) {
     pvB = added.id;
@@ -58,6 +104,15 @@ function checkPreview() {
   updatePvStatus(left ? `Rendering… ${left} preview${left > 1 ? "s" : ""} left` : failed ? "A preview failed or was cancelled — see log below." : "Done.");
 }
 const pvEntry = id => pvHist.find(e => e.id === id);
+let pvImgWarned = false;
+function pvImgFailed(d) {      // a picture the window could not decode: a message on the dark box, never a silent black screen
+  if (pvImgWarned) return;
+  pvImgWarned = true;
+  const box = $("#pvBox");
+  if (!box || box.querySelector(".ph:not(.pvimgfail)")) return;
+  box.append(el("div", { class: "ph pvimgfail" }, `This window could not show ${d && d.label ? d.label : "the picture"}. ` +
+    `Run the preview again (the server now caps previews so 4K frames fit), and use a smaller frame size in Settings if it keeps happening.`));
+}
 function pvSide(key, ref) {   // -> {img, size, label}; "src" = the source frame of the reference (B) preview
   if (key === "src") return { img: ref.srcImg, size: ref.srcSize, label: `source ${ref.srcSize}`, video: ref.srcVideo, frames: ref.frames, fps: ref.fps };
   const e = pvEntry(key) || ref;
@@ -71,8 +126,9 @@ function setPvMode(m) { if (!PV_MODES.includes(m)) return; pvMode = m; try { loc
 function renderCompare() {
   try { tlDraw(); } catch (e) { /* timeline not initialised yet */ }
   const box = $("#pvBox"), sel = $("#pvSel"); box.replaceChildren(); sel.replaceChildren(); box.className = "pvview"; box.onclick = null; box.onkeydown = null; box.removeAttribute("tabindex");
+  pvImgWarned = false;
   for (const b of document.querySelectorAll("#pvModes .ddmenu button")) { const on = b.dataset.m === pvMode; b.classList.toggle("on", on); if (on) $("#pvModeLabel").textContent = b.textContent; }
-  if (!pvHist.length) { box.append(el("div", { class: "ph" }, "Render a preview to compare the source with the result here.")); return; }
+  if (!pvHist.length) { box.append(el("div", { class: "ph" }, "Click a frame on the timeline, or render a preview, to see it here.")); return; }
   if (!pvEntry(pvB)) pvB = pvHist[pvHist.length - 1].id;
   if (pvA !== "src" && !pvEntry(pvA)) pvA = "src";
   const ref = pvEntry(pvB), A = pvSide(pvA, ref), B = pvSide(pvB, ref), t = Date.now();
@@ -86,9 +142,8 @@ function renderCompare() {
     el("button", { class: "small", title: "Swap A and B", disabled: pvA === "src", onclick: () => { if (pvA !== "src") { [pvA, pvB] = [pvB, pvA]; renderCompare(); } } }, "⇄"),
     el("div", { class: "field" }, el("label", {}, "B"), selB),
     el("button", { class: "small", onclick: () => { pvHist.length = 0; pvA = "src"; pvB = null; renderCompare(); } }, "Clear"),
-    el("button", { class: "small", title: "Save the frame shown on side A as a PNG", onclick: () => pvSave("A") }, "Save A"),
-    el("button", { class: "small", title: "Save the frame shown on side B as a PNG", onclick: () => pvSave("B") }, "Save B"),
-    el("button", { class: "small", title: "Save A and B as two PNG files", onclick: async () => { await pvSave("A"); await pvSave("B"); } }, "Save both"));
+    saveMenu("Save frame", "Save the frame on screen as a PNG", w => pvSaveSides(w, pvSave), true, A, B),
+    (A.video || B.video) ? saveMenu("Save clip", "Save the preview clip (near-lossless MP4)", w => pvSaveSides(w, pvSaveClip), false, A, B) : null);
   const chip = el("span", { class: "metric dim small", title: "Compared on luma at B's size (max 960 px wide). When A is the source it is upscaled by the browser first, so against the source this shows how far the result departs from a plain resize, not absolute quality; between two model results it is a similarity score." }, "metrics…");
   sel.append(chip);
   const kA = pvA, kB = pvB;
@@ -98,7 +153,8 @@ function renderCompare() {
   if (vid) chip.textContent = "";
   else metricsFor(A, B).then(m => { if (kA === pvA && kB === pvB) chip.textContent = metricsText(m); }).catch(() => { chip.textContent = ""; });
   if (vid) { pvVideoView(box, A, B, t); return; }
-  const img = (d, cls) => el("img", { src: d.img + "?t=" + t, alt: "", draggable: "false", class: cls || "" });
+  const img = (d, cls) => el("img", { src: d.img + "?t=" + t, alt: "", draggable: "false", class: cls || "",
+    onerror: () => pvImgFailed(d) });
   const tag = (txt, side, d) => el("span", { class: "tag", style: side + ":8px", title: d.label }, txt + " · " + d.label);
   if (pvMode === "slider") {
     const layerB = el("div", { class: "layer" }, img(B)), layerA = el("div", { class: "layer" }, img(A));
@@ -124,7 +180,9 @@ function renderCompare() {
     const wrap = el("div", { class: "layer", style: "background:#07080b" });
     box.append(wrap, el("span", { class: "tag", style: "left:8px;max-width:92%" }, `|A − B| luma ×4 · A ${A.label} vs B ${B.label}`),
       el("div", { class: "legend" }, el("span", {}, "identical"), el("i", {}), el("span", {}, "different")));
-    metricsFor(A, B).then(m => { if (kA === pvA && kB === pvB && pvMode === "diff") { m.heat.className = "heat"; wrap.replaceChildren(m.heat); } }).catch(() => wrap.append(el("div", { class: "ph" }, "Could not load the images.")));
+    metricsFor(A, B).then(m => { if (kA !== pvA || kB !== pvB || pvMode !== "diff") return;
+      if (!m.heat) { wrap.append(el("div", { class: "ph" }, "The two pictures could not be compared in this window (one of them did not decode). Use the A/B or side-by-side mode to see them.")); return; }
+      m.heat.className = "heat"; wrap.replaceChildren(m.heat); }).catch(() => wrap.append(el("div", { class: "ph" }, "Could not load the images.")));
   } else {                                   // zoom sync: two panes, one shared zoom and pan
     const iA = img(A), iB = img(B), pA = el("div", { class: "pane" }, iA, tag("A", "left", A)), pB = el("div", { class: "pane" }, iB, tag("B", "left", B));
     const lbl = el("span", {}), apply = () => {
@@ -368,6 +426,30 @@ function pickRow(n, spec) {
   return el("div", { class: "pickrow" }, sw, ...spec.pickers.map(pk => el("button", { class: "small", title: pk.title || "", onclick: () => acts[pk.id] && acts[pk.id]() }, "⌖ " + pk.label)));
 }
 
+/* Save menus: one button with a dropdown (A / B / Both). Closing on an outside click uses one shared listener. */
+document.addEventListener("click", e => document.querySelectorAll(".dd.open.sv").forEach(d => { if (!d.contains(e.target)) d.classList.remove("open"); }));
+document.addEventListener("keydown", e => { if (e.key === "Escape") document.querySelectorAll(".dd.open.sv").forEach(d => d.classList.remove("open")); });
+function saveMenu(label, title, run, frames, A, B) {
+  const root = el("div", { class: "dd sv", title });
+  const btn = el("button", { class: "small ddbtn", "aria-haspopup": "menu" }, label);
+  btn.insertAdjacentHTML("beforeend", '<svg class="chev" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>');
+  btn.onclick = e => { e.stopPropagation(); document.querySelectorAll(".dd.open.sv").forEach(d => { if (d !== root) d.classList.remove("open"); }); root.classList.toggle("open"); };
+  const item = (txt, w, off) => el("button", { disabled: !!off, onclick: () => { root.classList.remove("open"); run(w); } }, txt);
+  const noA = !frames && !(A && A.video), noB = !frames && !(B && B.video);
+  root.append(btn, el("div", { class: "ddmenu", role: "menu" }, item("A", "A", noA), item("B", "B", noB), item("Both (A and B)", "both", noA || noB)));
+  return root;
+}
+async function pvSaveSides(w, fn) { if (w === "both") { await fn("A"); await new Promise(r => setTimeout(r, 400)); await fn("B"); } else await fn(w); }
+function pvSaveClip(which) {
+  if (!pvCur) return toast("Render a preview first.", "warn");
+  const d = pvCur[which], ent = pvEntry(pvB); if (!d || !d.video || !ent) return toast("Side " + which + " is not a clip.", "warn");
+  const isSrc = which === "A" && pvA === "src";
+  const stem = (isSrc ? "source" : ("result_" + String(d.label).split(" · ")[0]).replace(/[^\w.\-]+/g, "_")).slice(0, 80);
+  const fn = `${stem}_frames${ent.frame}-${ent.frame + (d.frames || 1) - 1}.mp4`;
+  const a = el("a", { href: d.video + "?dl=" + encodeURIComponent(fn), download: fn });
+  document.body.append(a); a.click(); a.remove();
+  toast(`Saving ${fn}.`, "ok", { ms: 5000 });
+}
 /* ------------------------------------------------------------------ save the frame on screen as PNG */
 async function pvSave(which) {
   if (!pvCur) return toast("Render a preview first.", "warn");

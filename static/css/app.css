@@ -203,6 +203,7 @@ body.noside #sideShow{display:block}
 .pvsel .field>label{font-size:10px;text-transform:uppercase;letter-spacing:.8px}
 .pvview{flex:1;min-height:120px;position:relative;background:#050608;border:1px solid var(--line);border-radius:6px;overflow:hidden;user-select:none}
 .pvview .ph{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--dim);text-align:center;padding:20px}
+.pvview .ph.pvimgfail{z-index:6;background:#050608e6;color:var(--warn);font-size:12px;line-height:1.5}
 .pvview .layer{position:absolute;inset:0}
 .pvview .layer img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;pointer-events:none}
 .pvview .tag{position:absolute;top:8px;font-size:11px;background:#000b;padding:2px 7px;border-radius:4px;max-width:46%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;pointer-events:none;border:1px solid #fff2}
@@ -249,8 +250,11 @@ details.multi summary{margin:0;display:inline-block}
 #addList{max-height:300px;overflow:auto;margin-top:6px}
 #addList .it{padding:5px 8px;border-radius:5px;cursor:pointer;display:flex;gap:8px;align-items:center}
 #addList .it:hover,#addList .it.hl{background:var(--accent-d)}
-#addList .it small{color:var(--dim);margin-left:auto}
+#addList .it small{color:var(--dim);margin-left:auto;flex:none}
 #addList .it.modelit{border:1px solid var(--accent-d);margin-bottom:4px;background:#2a2a2a}
+#addList .grph{color:var(--accent);text-transform:uppercase;letter-spacing:.7px;font-size:10px;font-weight:650;padding:8px 3px 3px;border-top:1px solid var(--line);margin-top:5px}
+#addList .grph:first-child{border-top:0;margin-top:0;padding-top:2px}
+#addList .it .lbl{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* dock */
 .docktabs{display:flex;align-items:center;gap:2px;padding:0 8px;height:34px;border-bottom:1px solid var(--line);flex:0 0 auto}
 .docktabs>button{background:transparent;border:0;border-bottom:2px solid transparent;border-radius:0;color:var(--dim);padding:7px 10px;font-size:12px;text-transform:uppercase;letter-spacing:.7px}
@@ -344,6 +348,22 @@ label.check{display:flex;gap:6px;align-items:center;font-size:12px;color:var(--t
 .pickrow .swatch{width:22px;height:22px;border-radius:5px;border:1px solid #fff4;flex:none}
 .pvview.picking,.pvview.picking *{cursor:crosshair!important}
 
+/* input tab: the video-index pass sits under everything else, at the bottom of the panel */
+.vindex{margin-top:auto;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--panel2);font-size:12px;display:none}
+.vindex.on{display:block}
+.vindex .vihead{display:flex;align-items:center;gap:7px;min-width:0}
+.vindex .vistate{flex:none;font-size:10px;text-transform:uppercase;letter-spacing:.8px;color:var(--dim)}
+.vindex .viname{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+.vindex .vipct{flex:none;font-variant-numeric:tabular-nums;color:var(--accent)}
+.vindex .bar{margin:6px 0 4px}
+.vindex .vimeta{display:flex;align-items:center;gap:8px;color:var(--dim);min-width:0}
+.vindex .vimsg{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.vindex.run .vistate,.vindex.run .vipct{color:var(--accent)}
+.vindex.done .vistate,.vindex.done .vipct{color:var(--ok)}
+.vindex.failed .vistate,.vindex.failed .vipct{color:var(--bad)}
+.vindex.cancelled .vistate,.vindex.cancelled .vipct{color:var(--warn)}
+.vindex.run .bar>i{transition:width .5s}
+
 /* dark, slim scrollbars everywhere (Chrome / Edge / WebView2 via ::-webkit-scrollbar, Firefox via scrollbar-color) */
 *::-webkit-scrollbar{width:10px;height:10px}
 *::-webkit-scrollbar-track{background:transparent}
@@ -409,3 +429,19 @@ label.check{display:flex;gap:6px;align-items:center;font-size:12px;color:var(--t
 .sadv .field{margin-top:8px}
 .scard .backendbar select,.scard select,.scard input[type=text],.scard textarea{width:100%}
 .scard #sAccentHex{width:90px}
+/* .pth -> ONNX converter card in the Model library */
+#libModal .convbox{margin:0 0 10px;background:var(--panel2)}
+#libModal .convbox h3{margin:0}
+#libModal .convbox .field{width:auto;margin:0}
+#libModal .convbox .field input{width:90px}
+
+/* ================= live preview ================= */
+.liveview{position:absolute;z-index:6;background:#000;display:flex;align-items:center;justify-content:center;border:1px solid var(--line)}
+.liveview img{max-width:100%;max-height:100%;object-fit:contain;display:block}
+.liveview .livecap{position:absolute;left:8px;bottom:8px;background:rgba(0,0,0,.7);padding:3px 8px;font-size:12px;color:var(--text);display:flex;gap:6px;align-items:center}
+.liveview .livedot{width:8px;height:8px;border-radius:50% !important;background:var(--bad);animation:livepulse 1.2s infinite}
+.liveview .livex{position:absolute;right:8px;top:8px}
+@keyframes livepulse{50%{opacity:.25}}
+label.chk{display:flex;gap:8px;align-items:center;color:var(--text);font-size:13px}
+.ddmenu button:disabled{opacity:.4;pointer-events:none}
+.dd.sv .ddmenu{right:auto;left:0;min-width:140px}

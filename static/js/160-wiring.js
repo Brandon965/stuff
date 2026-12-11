@@ -8,6 +8,11 @@ $("#modelFile").onchange = async () => {
   try { const r = await api("/api/models/upload", { method: "POST", body: fd }); S.models = r.models; cfg.model.path = r.saved; renderModels(); changed(); } catch (e) { toast(e.message, "bad"); }
   $("#modelFile").value = "";
 };
+$("#modelSelFly").onchange = () => { cfg.model.path = $("#modelSelFly").value; renderModels(); changed(); };
+$("#modelRefreshFly").onclick = async () => { S.models = await api("/api/models"); renderModels(); libRender(); };
+$("#modelUploadFly").onclick = () => $("#modelFile").click();
+$("#modelConvertFly").onclick = () => $("#modelConvert").click();
+$("#flyLib").onclick = () => libOpen();
 $("#btnStart").onclick = async () => {
   const ids = await submit("encode");
   if (ids) {
@@ -60,6 +65,7 @@ async function init() {
   ensureChain();
   setupAdders(); bindAll(); renderChips(); renderPresets(); loadConfigIntoUI();
   refreshScript(); poll(); tlLoad();
+  if (typeof vixInit === "function") vixInit();      // index the input once (a file already indexed comes back done)
 }
 // Start once every module has loaded (the later files define things init() uses).
 window.addEventListener("load", init);

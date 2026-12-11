@@ -129,15 +129,18 @@ COMPONENTS = [
      "desc": "vapoursynth-knlmeanscl from PyPI (core.knlm, Python 3.12+): GPU non-local means over OpenCL. "
              "Used by the Denoise (KNLMeansCL) filter."},
     {"id": "selur_scripts", "tab": "plugins", "name": "Selur's Hybrid scripts (degrain, dehalo, dering, deblock)", "needs_vs": True,
-     "deps": ["mvtools_wheel", "zsmooth_wheel", "deblock_wheel", "vszip_wheel", "feel_wheel"],
+     "deps": ["mvtools_wheel", "zsmooth_wheel", "deblock_wheel", "vszip_wheel", "feel_wheel", "fmtconv_wheel"],
      "desc": "The Python scripts from github.com/Selur/VapoursynthScriptsInHybrid, downloaded into vs-scripts/selur_hybrid: "
              "Temporal degrain (TemporalDegrain2), Dehalo (FineDehalo, DeHalo_alpha), Dering (HQDeringmod, mdering) and "
              "Deblock (Deblock_QED, AutoDeblock). Installing this also installs the plugins they use (MVTools, zsmooth, "
-             "deblock, vszip, vsfeel). The repository states no licence; the files are fetched from GitHub onto your "
+             "deblock, vszip, vsfeel, fmtconv). The repository states no licence; the files are fetched from GitHub onto your "
              "computer and are not redistributed with this program."},
     {"id": "zsmooth_wheel", "tab": "plugins", "name": "zsmooth (RemoveGrain, Repair, Median, DCTFilter, ...) (pip wheel)", "needs_vs": True,
      "desc": "vapoursynth-zsmooth from PyPI (core.zsmooth, Python 3.12+): fast RemoveGrain/Repair/Median/DCTFilter and "
              "temporal smoothers. Used by the Selur scripts (dehalo, deblock)."},
+    {"id": "fmtconv_wheel", "tab": "plugins", "name": "fmtconv (format / bit-depth conversion, resampling) (pip wheel)", "needs_vs": True,
+     "desc": "vapoursynth-fmtconv from PyPI (core.fmtc): bit-depth conversion with dithering, resampling and matrix "
+             "conversion. Needed by Deband (GradFun3) from the Selur scripts."},
     {"id": "deblock_wheel", "tab": "plugins", "name": "Deblock (H.264 deblocking filter) (pip wheel)", "needs_vs": True,
      "desc": "vapoursynth-deblock from PyPI (core.deblock, Python 3.12+). Used by Deblock_QED / AutoDeblock."},
     {"id": "vszip_wheel", "tab": "plugins", "name": "vszip (BoxBlur, Limiter, metrics, ...) (pip wheel)", "needs_vs": True,
@@ -575,7 +578,7 @@ def _system_has(cid: str, env: dict) -> bool:
             "bm3d_wheel": "bm3d", "bm3dvk2_wheel": "bm3dvk2", "bifrost_wheel": "bifrost",
             "knlm_wheel": "knlm", "vsfpng_wheel": "fpng", "mvtools_wheel": "mv", "dotkill_wheel": "dotkill", "zsmooth_wheel": "zsmooth",
             "deblock_wheel": "deblock", "vszip_wheel": "vszip", "feel_wheel": "vsfeel",
-            "edgemasks_wheel": "edgemasks"}.get(cid) in ns
+            "fmtconv_wheel": "fmtc", "edgemasks_wheel": "edgemasks"}.get(cid) in ns
 
 
 def _manifest() -> dict:
@@ -893,6 +896,7 @@ WHEELS = {
     "deblock_wheel": ("vapoursynth-deblock", None),
     "vszip_wheel": ("vapoursynth-vszip", None),
     "feel_wheel": ("vapoursynth-feel", None),
+    "fmtconv_wheel": ("vapoursynth-fmtconv", None),
     "edgemasks_wheel": ("vapoursynth-edgemasks", None),
     "convert_wheel": ("spandrel", None),          # pulls in torch + torchvision
 }
@@ -1025,6 +1029,7 @@ INSTALLERS = {
     "deblock_wheel": lambda: _install_wheel("deblock_wheel"),
     "vszip_wheel": lambda: _install_wheel("vszip_wheel"),
     "feel_wheel": lambda: _install_wheel("feel_wheel"),
+    "fmtconv_wheel": lambda: _install_wheel("fmtconv_wheel"),
     "edgemasks_wheel": lambda: _install_wheel("edgemasks_wheel"),
     "convert_wheel": lambda: _install_wheel("convert_wheel"),
     "selur_scripts": lambda: _install_selur(),
@@ -1053,7 +1058,9 @@ def _install_selur() -> None:
     extract_archive(zp, stage)
     src = _unwrap(stage)
     files = [f for f in src.glob("*.py") if f.is_file()]
-    need = {"degrain.py", "dehalo.py", "dering.py", "deblock.py", "helpers.py", "misc.py", "color.py", "sharpen.py"}
+    need = {"degrain.py", "dehalo.py", "dering.py", "deblock.py", "helpers.py", "misc.py", "color.py", "sharpen.py",
+            "deband.py", "denoise.py", "antiAliasing.py", "artifacts.py", "chromashift.py", "derainbow.py",
+            "removeDirt.py", "msmoosh.py", "linedarken.py", "fromDoom9.py"}
     missing = sorted(need - {f.name for f in files})
     if missing:
         raise InstallError("The downloaded repository does not contain " + ", ".join(missing)

@@ -47,7 +47,7 @@ function libUse(m) {
   n.path = m.path; selectNode(n._uid, false); changed(); libRender(); renderModels();
   toast(`Using ${m.rel}`, "ok", { ms: 2500 });
 }
-function libOpen() { $("#libModal").classList.add("on"); libRender(); }
+function libOpen() { cvStatusLib = true; if ($("#cvStatus")) $("#cvStatus").style.display = "none"; cvPoll(true); $("#libModal").classList.add("on"); libRender(); }
 $("#btnLib").onclick = libOpen;
 $("#libClose").onclick = () => $("#libModal").classList.remove("on");
 $("#libQ").oninput = e => { LIB.q = e.target.value; libRender(); };

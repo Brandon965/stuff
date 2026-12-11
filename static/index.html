@@ -48,6 +48,11 @@
         <div class="field"><label>Frame cache limit, MB <span class="dim small">(0 = default)</span></label><input type="number" id="cacheMb" min="0" step="256" title="Caps VapourSynth's frame cache (core.max_cache_size). 4K float frames are ~100 MB each, so the default cache can reach several GB."></div>
       </div>
     </div>
+    <div id="vindexBox" class="vindex" title="The source filter reads a video through once to build its index. It happens in the background as soon as a file is picked; previews and encodes wait for it.">
+      <div class="vihead"><span class="vistate"></span><span class="viname"></span><span class="grow"></span><span class="vipct"></span></div>
+      <div class="bar"><i></i></div>
+      <div class="vimeta"><span class="vimsg"></span><span class="grow"></span><button class="small viact" style="display:none"></button></div>
+    </div>
   </div>
 </aside>
 
@@ -81,6 +86,23 @@
   </div>
 </aside>
 
+<aside class="fly" id="fly-models" data-fly="models">
+  <div class="fh"><h2>Models</h2><button class="small" id="flyLib" title="Open the model library: tags, notes, favourites, last used">Open library…</button><button class="pinbtn" data-pin="models" title="Keep this panel open"><svg viewBox="0 0 24 24"><path d="M9 3h6l-1 6 4 3v2H6v-2l4-3zM12 14v7"/></svg>Pin</button></div>
+  <div class="fb">
+    <div class="stage">
+      <div class="row">
+        <select id="modelSelFly" class="grow" title="Model for the selected pipeline node"></select>
+      </div>
+      <div class="row" style="margin-top:6px">
+        <button class="small" id="modelRefreshFly">Rescan</button>
+        <button class="small" id="modelUploadFly">Upload .onnx</button>
+        <button class="small primary" id="modelConvertFly" title="Convert a PyTorch checkpoint (.pth, .pt, .ckpt, .safetensors) to ONNX">Convert .pth…</button>
+      </div>
+      <p class="note" id="modelNoteFly"></p>
+      <p class="note" id="modelFlyDesc"></p>
+    </div>
+  </div>
+</aside>
 
 <div id="app">
   <section id="stage">
@@ -100,6 +122,7 @@
     </div>
     <div class="pvsel" id="pvSel"></div>
     <div id="pvBox" class="pvview"></div>
+    <div id="liveView" class="liveview" style="display:none"><img id="liveImg" alt=""><div class="livecap"><span class="livedot"></span><b>LIVE</b> <span id="liveTxt"></span></div><button class="small livex" id="liveX" title="Hide the live view">Hide</button></div>
     <div class="tl" id="tl">
       <div class="tlbar" id="tlBar"></div>
       <div class="tlrow"><button class="small" id="tlPrev" title="Previous frame">‹</button><button class="small" id="tlNext" title="Next frame">›</button>
@@ -165,20 +188,6 @@
         <button id="modelUpload">Upload .onnx</button>
         <input type="file" id="modelFile" accept=".onnx" hidden>
       </div>
-      <div class="row" style="margin-top:6px">
-        <button id="modelConvert" title="Convert a PyTorch checkpoint to ONNX (needs the conversion component from Settings)">Convert .pth…</button>
-        <button class="small danger" id="cvCancel" style="display:none">Cancel</button>
-        <input type="file" id="cvFile" accept=".pth,.pt,.ckpt,.safetensors" hidden>
-        <details class="grow"><summary class="small dim" style="cursor:pointer">Conversion options</summary>
-          <div class="row" style="margin-top:6px">
-            <label class="small"><input type="checkbox" id="cvFixed"> Fixed input size (for models that fail with dynamic shapes)</label>
-            <div class="field" style="width:90px"><label>Fixed size</label><input type="number" id="cvSize" value="64" min="8" step="8"></div>
-            <div class="field" style="width:90px"><label>ONNX opset</label><input type="number" id="cvOpset" value="17" min="11" max="21"></div>
-          </div>
-        </details>
-      </div>
-      <p class="note" id="cvStatus" style="display:none"></p>
-      <pre id="cvLog" style="display:none;max-height:120px;margin:4px 0 0;font-size:11px"></pre>
       <p class="note" id="modelNote"></p>
       <p class="note" id="backendDesc"></p>
       <p class="note" id="modelInfo" style="margin-top:2px"></p>
@@ -222,6 +231,23 @@
       <span class="grow"></span><button class="small" id="libRescan">Rescan folders</button>
       <button class="small primary" id="libPreview" title="Render the selected models on the current frame and compare them in the preview">Preview selected</button>
     </div>
+    <section class="scard wide convbox" id="cvBox">
+      <div class="row" style="gap:8px">
+        <h3 style="margin:0">Convert .pth to ONNX</h3>
+        <span class="grow"></span>
+        <button class="primary small" id="modelConvert" title="Convert a PyTorch checkpoint to ONNX (needs the conversion component from Settings)">Convert .pth…</button>
+        <button class="small danger" id="cvCancel" style="display:none">Cancel</button>
+        <input type="file" id="cvFile" accept=".pth,.pt,.ckpt,.safetensors" hidden>
+      </div>
+      <div class="row" style="margin-top:8px;gap:14px">
+        <label class="small"><input type="checkbox" id="cvFixed"> Fixed input size (for models that fail with dynamic shapes)</label>
+        <div class="field" style="width:90px"><label>Fixed size</label><input type="number" id="cvSize" value="64" min="8" step="8"></div>
+        <div class="field" style="width:90px"><label>ONNX opset</label><input type="number" id="cvOpset" value="17" min="11" max="21"></div>
+      </div>
+      <p class="note" style="margin-top:6px">PyTorch checkpoints (.pth, .pt, .ckpt, .safetensors) are exported with dynamic shapes, so tiles and full-frame work as usual. The converted .onnx lands in your first model folder and is picked for the current model node.</p>
+      <p class="note" id="cvStatus" style="display:none"></p>
+      <pre id="cvLog" style="display:none;max-height:140px;margin:4px 0 0;font-size:11px"></pre>
+    </section>
     <div style="max-height:62vh;overflow:auto;border:1px solid var(--line);border-radius:8px">
       <table class="lib"><thead><tr><th></th><th></th><th>Model</th><th>Scale</th><th>Weights</th><th style="text-align:right">Size</th><th>Tags</th><th>Notes</th><th>Last used</th><th></th></tr></thead><tbody id="libBody"></tbody></table>
     </div>
@@ -283,11 +309,14 @@
         <h3>Tools</h3>
         <div class="field"><label>vspipe</label><input type="text" id="sVspipe" spellcheck="false" placeholder="name or full path"></div>
         <div class="field"><label>ffmpeg</label><input type="text" id="sFfmpeg" spellcheck="false" placeholder="name or full path"></div>
+        <div class="field"><label>Keep model loaded after a preview <span class="dim small" title="The source and the model stay loaded in a background worker, so the next preview of the same pipeline starts at once. It holds GPU memory while idle and is unloaded automatically when a render starts. 0 = start fresh every time.">(minutes, 0 = off)</span></label>
+          <div class="row" style="gap:8px"><input type="number" id="sWarm" min="0" max="240" step="1" style="width:90px"><span class="dim small" id="sWarmState"></span><button class="small" id="sWarmStop" title="Unload the model now and free its memory">Unload now</button></div></div>
         <div class="field"><label>Backend <span class="dim small" title="Applies to every model node in the pipeline">(all model nodes)</span></label><div class="backendbar"><select id="backendSel"></select><span id="backendSelNote" style="display:none"></span></div></div>
       </section>
       <section class="scard">
         <h3>Output</h3>
         <div class="field"><label>Name suffix <span class="dim small" title="Files are named &lt;name&gt;_&lt;model name&gt;. Text here goes before the model name; put {model} in it to place the name yourself.">?</span></label><input type="text" id="sSuffix" spellcheck="false"></div>
+        <div class="field"><label class="chk" title="While a preview range or a render runs, show its newest frames as they come out. Costs a little CPU: ffmpeg also writes a small JPEG of every other frame."><input type="checkbox" id="sLive"> Live preview while rendering</label></div>
         <div class="field"><label>Default preview comparison</label>
           <select id="sCompare"><option value="slider">Slider</option><option value="click">A/B click</option><option value="side">Side by side</option><option value="zoom">Zoom sync</option></select></div>
         <div class="field"><label>Model folders <span class="dim small">(one per line, scanned for .onnx)</span></label><textarea id="sModels" rows="3" spellcheck="false"></textarea></div>
@@ -345,5 +374,7 @@
 <script src="/static/js/170-popouts.js?v=__V__"></script>
 <script src="/static/js/180-convert.js?v=__V__"></script>
 <script src="/static/js/190-timeline.js?v=__V__"></script>
+<script src="/static/js/195-live.js?v=__V__"></script>
+<script src="/static/js/195-vindex.js?v=__V__"></script>
 </body>
 </html>

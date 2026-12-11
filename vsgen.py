@@ -990,6 +990,672 @@ FILTERS["selur_mdering"] = {
     "params": [{"key": "thr", "label": "Threshold", "type": "float", "default": 2.0, "min": 0, "step": 0.5}],
     "code": SELUR_IMPORT + "from dering import mdering\nclip = mdering(clip, thr=$thr)",
 }
+
+# --- sharpening, linework (sharpen.py, msmoosh.py, hysteria.py, linedarken.py, edge.py, gaussblur.py)
+FILTERS["selur_lsfmod"] = {
+    "name": "Sharpen (LSFmod)",
+    "desc": "Limited Sharpen Faster: sharpens with a soft threshold and a detail mask, so flat areas and noise stay "
+            "clean. defaults 'fast' is the quick preset; raise strength for more punch. Good as a POST filter on "
+            "upscaled HD." + _SELUR_NOTE,
+    "pymod": "sharpen",
+    "params": [
+        {"key": "strength", "label": "Strength", "type": "int", "default": 100, "min": 0, "max": 400},
+        {"key": "smode", "label": "Sharpening type", "type": "select", "default": "3",
+         "options": ["1 (unsharp)", "2 (range mask)", "3 (range mask + limit)"],
+         "map": {"1 (unsharp)": 1, "2 (range mask)": 2, "3 (range mask + limit)": 3}},
+        {"key": "destr", "label": "Dark halo strength", "type": "float", "default": 0.8, "min": 0, "step": 0.1},
+        {"key": "brightstr", "label": "Bright halo strength", "type": "float", "default": 1.0, "min": 0, "step": 0.1},
+    ],
+    "code": SELUR_IMPORT + (
+             "from sharpen import LSFmod\n"
+             "_lsf_smode = {'1 (unsharp)': 1, '2 (range mask)': 2, '3 (range mask + limit)': 3}[$smode]\n"
+             "clip = LSFmod(clip, strength=$strength, Smode=_lsf_smode, defaults='fast', "
+             "overshoot=$destr, undershoot=$brightstr)"),
+}
+
+FILTERS["selur_finesharp"] = {
+    "name": "Sharpen (FineSharp)",
+    "desc": "FineSharp: unsharp masking with a low-pass and a line mask, tuned for HD. Sharper than LSFmod, but "
+            "noisier when pushed. POST filter." + _SELUR_NOTE,
+    "pymod": "sharpen",
+    "params": [
+        {"key": "mode", "label": "Mode", "type": "int", "default": 1, "min": 0, "max": 3},
+        {"key": "sstr", "label": "Sharpening strength", "type": "float", "default": 2.0, "min": 0, "max": 10, "step": 0.1},
+        {"key": "cstr", "label": "Contrast strength", "type": "float", "default": 0.0, "min": 0, "max": 10, "step": 0.1},
+        {"key": "pstr", "label": "Clipping protection", "type": "float", "default": 1.0, "min": 0, "max": 4, "step": 0.1},
+    ],
+    "code": SELUR_IMPORT + (
+             "from sharpen import FineSharp\n"
+             "clip = FineSharp(clip, mode=$mode, sstr=$sstr, cstr=$cstr, pstr=$pstr)"),
+}
+
+FILTERS["selur_detailsharpen"] = {
+    "name": "Sharpen (DetailSharpen)",
+    "desc": "DetailSharpen: sharpens only the detail band (it compares the clip with a lightly blurred copy) and "
+            "merges it back with a strength limit. Gentler on gradients than a plain unsharp mask." + _SELUR_NOTE,
+    "pymod": "sharpen",
+    "params": [
+        {"key": "z", "label": "Radius (z)", "type": "int", "default": 4, "min": 1, "max": 16},
+        {"key": "sstr", "label": "Strength (sstr)", "type": "float", "default": 1.5, "min": 0, "max": 10, "step": 0.1},
+        {"key": "ldmp", "label": "Smoothing (ldmp)", "type": "float", "default": 1.0, "min": 0, "max": 10, "step": 0.1},
+        {"key": "mode", "label": "Mode", "type": "int", "default": 1, "min": 0, "max": 2},
+    ],
+    "code": SELUR_IMPORT + "from sharpen import DetailSharpen\nclip = DetailSharpen(clip, z=$z, sstr=$sstr, ldmp=$ldmp, mode=$mode)",
+}
+
+FILTERS["selur_unsharp"] = {
+    "name": "Sharpen (UnsharpMask)",
+    "desc": "The plain gaussian unsharp mask: subtract a blurred copy and add it back scaled. Fast, no halo "
+            "protection - keep the strength low on clean sources." + _SELUR_NOTE,
+    "pymod": "sharpen",
+    "params": [
+        {"key": "strength", "label": "Strength", "type": "float", "default": 64, "min": 0, "max": 400, "step": 1},
+        {"key": "radius", "label": "Radius", "type": "float", "default": 3.0, "min": 0.1, "max": 40, "step": 0.1},
+        {"key": "threshold", "label": "Threshold", "type": "int", "default": 8, "min": 0, "max": 255},
+    ],
+    "code": SELUR_IMPORT + "from sharpen import UnsharpMask\nclip = UnsharpMask(clip, strength=$strength, radius=$radius, threshold=$threshold)",
+}
+
+FILTERS["selur_awarp"] = {
+    "name": "Warp sharp (aWarpSharp2)",
+    "desc": "aWarpSharp2: narrows bright edges so lines look crisper without adding a halo. Very good before an "
+            "upscale (it thins lines the model would otherwise thicken)." + _SELUR_NOTE,
+    "plugins": ["warpsharp"], "pymod": "sharpen",
+    "params": [
+        {"key": "thresh", "label": "Threshold", "type": "int", "default": 128, "min": 0, "max": 255},
+        {"key": "blur", "label": "Blur", "type": "int", "default": 2, "min": 1, "max": 8},
+        {"key": "depth", "label": "Warp depth", "type": "int", "default": 16, "min": 0, "max": 64},
+        {"key": "planes", "label": "Planes", "type": "select", "default": "Y", "options": ["Y", "YUV"]},
+    ],
+    "code": SELUR_IMPORT + (
+             "from sharpen import AWarpSharp2\n"
+             "clip = AWarpSharp2(clip, thresh=$thresh, blur=$blur, depth=$depth, "
+             "planes={'Y': 0, 'YUV': [0, 1, 2]}[$planes])"),
+}
+
+FILTERS["selur_psharpen"] = {
+    "name": "Sharpen (psharpen)",
+    "desc": "psharpen: a fast luma unsharp mask with a threshold, no edge mask. Cheap, good for a light touch." + _SELUR_NOTE,
+    "pymod": "sharpen",
+    "params": [
+        {"key": "strength", "label": "Strength", "type": "int", "default": 25, "min": 0, "max": 200},
+        {"key": "threshold", "label": "Threshold", "type": "int", "default": 75, "min": 0, "max": 255},
+    ],
+    "code": SELUR_IMPORT + "from sharpen import psharpen\nclip = psharpen(clip, strength=$strength, threshold=$threshold)",
+}
+
+FILTERS["selur_msmooth"] = {
+    "name": "Smooth flat areas (MSmooth)",
+    "desc": "MSmooth: smooths flat areas while keeping the edges (a median-guided mask). Removes grain without "
+            "softening lines." + _SELUR_NOTE,
+    "pymod": "msmoosh",
+    "params": [
+        {"key": "strength", "label": "Strength", "type": "int", "default": 3, "min": 0, "max": 24},
+        {"key": "threshold", "label": "Threshold", "type": "float", "default": 6.0, "min": 0, "max": 255, "step": 0.5},
+        {"key": "mask", "label": "Show the mask instead", "type": "bool", "default": False},
+    ],
+    "code": SELUR_IMPORT + "from msmoosh import MSmooth\nclip = MSmooth(clip, strength=$strength, threshold=$threshold, mask=$mask)",
+}
+
+FILTERS["selur_msharpen"] = {
+    "name": "Sharpen edges (MSharpen)",
+    "desc": "MSharpen: sharpens only the edges and leaves flat areas alone, so it is very safe on soft, grainy "
+            "sources." + _SELUR_NOTE,
+    "pymod": "msmoosh",
+    "params": [
+        {"key": "strength", "label": "Strength", "type": "float", "default": 39.0, "min": 0, "max": 200, "step": 0.5},
+        {"key": "threshold", "label": "Threshold", "type": "float", "default": 6.0, "min": 0, "max": 255, "step": 0.5},
+        {"key": "mask", "label": "Show the mask instead", "type": "bool", "default": False},
+    ],
+    "code": SELUR_IMPORT + "from msmoosh import MSharpen\nclip = MSharpen(clip, strength=$strength, threshold=$threshold, mask=$mask)",
+}
+
+FILTERS["selur_hysteria"] = {
+    "name": "Sharpen (Hysteria, mild)",
+    "desc": "Hysteria: a mild, very fast sharpener with a built-in detail threshold. Good on animation and clean "
+            "live-action when you only want a little more edge definition." + _SELUR_NOTE,
+    "pymod": "hysteria",
+    "params": [
+        {"key": "strength", "label": "Strength", "type": "float", "default": 1.0, "min": 0, "max": 4, "step": 0.05},
+        {"key": "lowthresh", "label": "Low threshold", "type": "int", "default": 6, "min": 0, "max": 255},
+        {"key": "highthresh", "label": "High threshold", "type": "int", "default": 20, "min": 0, "max": 255},
+        {"key": "luma_cap", "label": "Luma cap", "type": "int", "default": 191, "min": 0, "max": 255},
+    ],
+    "code": SELUR_IMPORT + (
+             "from hysteria import Hysteria\n"
+             "clip = Hysteria(clip, strength=$strength, lowthresh=$lowthresh, highthresh=$highthresh, "
+             "luma_cap=$luma_cap)"),
+}
+
+FILTERS["selur_linedarken"] = {
+    "name": "Line darken (FastLineDarkenMOD)",
+    "desc": "Darkens the outlines (line art, ink, animation) without thickening them, and can thin them. Very "
+            "effective on anime before an upscale." + _SELUR_NOTE,
+    "pymod": "linedarken",
+    "params": [
+        {"key": "strength", "label": "Strength", "type": "float", "default": 48, "min": 0, "max": 200, "step": 1},
+        {"key": "thinning", "label": "Line thinning", "type": "float", "default": 0, "min": 0, "max": 100, "step": 1},
+        {"key": "protection", "label": "Protection (0-10)", "type": "float", "default": 5, "min": 0, "max": 10, "step": 1},
+        {"key": "luma_cap", "label": "Luma cap", "type": "int", "default": 191, "min": 0, "max": 255},
+    ],
+    "code": SELUR_IMPORT + (
+             "from linedarken import FastLineDarkenMOD\n"
+             "clip = FastLineDarkenMOD(clip, strength=$strength, thinning=$thinning, protection=$protection, "
+             "luma_cap=$luma_cap)"),
+}
+
+FILTERS["selur_toon"] = {
+    "name": "Line darken + sharpen (Toon)",
+    "desc": "Toon: line darkening plus a small sharpening, tuned for animation." + _SELUR_NOTE,
+    "pymod": "linedarken",
+    "params": [
+        {"key": "strength", "label": "Strength", "type": "float", "default": 1.0, "min": 0, "max": 10, "step": 0.1},
+        {"key": "l_thr", "label": "Lower threshold", "type": "int", "default": 2, "min": 0, "max": 255},
+        {"key": "u_thr", "label": "Upper threshold", "type": "int", "default": 12, "min": 0, "max": 255},
+        {"key": "depth", "label": "Depth", "type": "int", "default": 32, "min": 0, "max": 128},
+    ],
+    "code": SELUR_IMPORT + (
+             "from linedarken import Toon\n"
+             "clip = Toon(clip, str=$strength, l_thr=$l_thr, u_thr=$u_thr, depth=$depth)"),
+}
+
+FILTERS["selur_gaussblur"] = {
+    "name": "Blur / soften (GaussBlur)",
+    "desc": "A gaussian blur with a radius in pixels. A small radius softens model output; 'inverse' turns it into a "
+            "sharpen instead." + _SELUR_NOTE,
+    "pymod": "gaussblur",
+    "params": [
+        {"key": "sigma", "label": "Radius (sigma)", "type": "float", "default": 1.0, "min": 0.1, "max": 20, "step": 0.1},
+        {"key": "mode", "label": "Mode", "type": "select", "default": "hv", "options": ["hv", "v", "h", "blur", "inverse"]},
+    ],
+    "code": SELUR_IMPORT + "from gaussblur import GaussBlur\nclip = GaussBlur(clip, sigma=$sigma, mode=$mode)",
+}
+
+# --- deband, light denoise (deband.py, denoise.py)
+FILTERS["selur_gradfun3"] = {
+    "name": "Deband (GradFun3)",
+    "desc": "The reference debanding filter: a f3kdb pass limited by a gradient mask, so only the smooth areas that "
+            "show banding are touched. Worth doing before upscaling any 8-bit source with soft gradients or skies." + _SELUR_NOTE,
+    "plugins": ["fmtc", "zsmooth|vsfeel|vszip|dfttest", "mv"], "pymod": "deband",
+    "params": [
+        {"key": "thr", "label": "Strength (thr)", "type": "float", "default": 0.35, "min": 0, "max": 4, "step": 0.05},
+        {"key": "radius", "label": "Radius", "type": "int", "default": 16, "min": 4, "max": 48},
+        {"key": "smode", "label": "Smoothing mode (0-6)", "type": "int", "default": 2, "min": 0, "max": 6},
+        {"key": "staticnoise", "label": "Static (non-moving) noise", "type": "bool", "default": False},
+    ],
+    "code": SELUR_IMPORT + (
+             "from deband import GradFun3\n"
+             "clip = GradFun3(clip, thr=$thr, radius=$radius, smode=$smode, staticnoise=$staticnoise)"),
+}
+
+FILTERS["selur_mclean"] = {
+    "name": "Light denoise (mClean)",
+    "desc": "mClean: a light, fast denoiser with an edge-aware mask. Good as a POST filter to calm the grain an "
+            "upscale model adds, without smearing detail." + _SELUR_NOTE,
+    "plugins": ["zsmooth|vszip"], "pymod": "denoise",
+    "params": [
+        {"key": "thSAD", "label": "Strength (thSAD)", "type": "int", "default": 400, "min": 0, "max": 2000},
+        {"key": "chroma", "label": "Also denoise chroma", "type": "bool", "default": True},
+        {"key": "sharp", "label": "Sharpening", "type": "int", "default": 10, "min": 0, "max": 100},
+        {"key": "deband", "label": "Deband afterwards", "type": "int", "default": 0, "min": 0, "max": 4},
+    ],
+    "code": SELUR_IMPORT + (
+             "from denoise import mClean\n"
+             "clip = mClean(clip, thSAD=$thSAD, chroma=$chroma, sharp=$sharp, deband=$deband)"),
+}
+
+FILTERS["selur_ezdenoise"] = {
+    "name": "Denoise (EZDenoise)",
+    "desc": "EZDenoise: a simple motion-compensated denoiser (MVTools) with a few knobs. Decent on compressed "
+            "sources; use it as a PRE filter." + _SELUR_NOTE,
+    "plugins": ["mv"], "pymod": "denoise",
+    "params": [
+        {"key": "thSAD", "label": "Strength (thSAD)", "type": "int", "default": 150, "min": 0, "max": 2000},
+        {"key": "tr", "label": "Temporal radius", "type": "int", "default": 3, "min": 1, "max": 6},
+        {"key": "blkSize", "label": "Block size", "type": "int", "default": 8, "min": 4, "max": 32},
+        {"key": "chroma", "label": "Also denoise chroma", "type": "bool", "default": True},
+    ],
+    "code": SELUR_IMPORT + (
+             "from denoise import EZDenoise\n"
+             "clip = EZDenoise(clip, thSAD=$thSAD, tr=$tr, blkSize=$blkSize, chroma=$chroma)"),
+}
+
+FILTERS["selur_bm3d"] = {
+    "name": "Denoise (BM3D, strong)",
+    "desc": "BM3D: one of the strongest denoisers available (it searches for similar blocks across the frame). Slow, "
+            "but it removes noise lighter filters cannot, without smearing. Best as a PRE filter on very noisy "
+            "sources." + _SELUR_NOTE,
+    "plugins": ["bm3d|bm3dvk2"], "pymod": "denoise",
+    "params": [
+        {"key": "sigma", "label": "Noise sigma", "type": "float", "default": 5.0, "min": 0.1, "max": 100, "step": 0.5},
+        {"key": "radius1", "label": "Radius (0 = profile default)", "type": "int", "default": 0, "min": 0, "max": 4},
+        {"key": "chroma", "label": "Also denoise chroma", "type": "bool", "default": False},
+    ],
+    "code": SELUR_IMPORT + (
+             "from denoise import BM3D\n"
+             "clip = BM3D(clip, sigma=$sigma, radius1=$radius1, chroma=$chroma)"),
+}
+
+# --- anti-aliasing (antiAliasing.py)
+FILTERS["selur_daa"] = {
+    "name": "Anti-alias (daa)",
+    "desc": "daa: the classic, quick anti-aliaser (an edge-directed resize blended with a masked nnedi3 pass). Cheap  Needs an edge-directed resize plugin (nnedi3 or eedi2), which this UI does not install: put the DLL in your VapourSynth plugins folder first."
+            "and safe; great on animation lines and rotated edges." + _SELUR_NOTE,
+    "plugins": ["znedi3|nnedi3|nnedi3cl|nnedi3_hip"], "pymod": "antiAliasing",
+    "params": [
+        {"key": "nsize", "label": "nnedi3 nsize (0 = auto)", "type": "int", "default": 0, "min": 0, "max": 4},
+        {"key": "nns", "label": "nnedi3 nns (0 = auto)", "type": "int", "default": 0, "min": 0, "max": 4},
+        {"key": "opencl", "label": "Use OpenCL (nnedi3cl)", "type": "bool", "default": False},
+    ],
+    "code": SELUR_IMPORT + (
+             "from antiAliasing import daa\n"
+             "clip = daa(clip, nsize=($nsize or None), nns=($nns or None), opencl=$opencl)"),
+}
+
+FILTERS["selur_daamod"] = {
+    "name": "Anti-alias (daamod, light)",
+    "desc": "daamod: a lighter variant of daa - same idea, less smoothing of real detail. Needs an edge-directed resize plugin (nnedi3 or eedi2), which this UI does not install: put the DLL in your VapourSynth plugins folder first." + _SELUR_NOTE,
+    "plugins": ["znedi3|nnedi3|nnedi3cl|nnedi3_hip"], "pymod": "antiAliasing",
+    "params": [
+        {"key": "rep", "label": "Edge repair", "type": "int", "default": 9, "min": 0, "max": 24},
+        {"key": "opencl", "label": "Use OpenCL (nnedi3cl)", "type": "bool", "default": False},
+    ],
+    "code": SELUR_IMPORT + "from antiAliasing import daamod\nclip = daamod(clip, rep=$rep, opencl=$opencl)",
+}
+
+FILTERS["selur_ediaa"] = {
+    "name": "Anti-alias (ediaa)",
+    "desc": "ediaa: anti-aliases by re-rendering only the edges with eedi2 and blending them back with a mask. Needs an edge-directed resize plugin (nnedi3 or eedi2), which this UI does not install: put the DLL in your VapourSynth plugins folder first." + _SELUR_NOTE,
+    "plugins": ["eedi2|eedi3m|eedi3cl"], "pymod": "antiAliasing",
+    "params": [],
+    "code": SELUR_IMPORT + "from antiAliasing import ediaa\nclip = ediaa(clip)",
+}
+
+FILTERS["selur_maa"] = {
+    "name": "Anti-alias (maa, strong)",
+    "desc": "maa: a stronger anti-aliaser that runs a masked nnedi3 pass and blends the original back in. Slower than  Needs an edge-directed resize plugin (nnedi3 or eedi2), which this UI does not install: put the DLL in your VapourSynth plugins folder first."
+            "daa, better on diagonal edges." + _SELUR_NOTE,
+    "plugins": ["znedi3|nnedi3|nnedi3cl|nnedi3_hip"], "pymod": "antiAliasing",
+    "params": [],
+    "code": SELUR_IMPORT + "from antiAliasing import maa\nclip = maa(clip)",
+}
+
+FILTERS["selur_nnedi3aa"] = {
+    "name": "Anti-alias (nnedi3aa)",
+    "desc": "nnedi3aa: the simple masked nnedi3 anti-alias pass (the one inside daa). Fast and predictable. Needs an edge-directed resize plugin (nnedi3 or eedi2), which this UI does not install: put the DLL in your VapourSynth plugins folder first." + _SELUR_NOTE,
+    "plugins": ["znedi3|nnedi3|nnedi3cl|nnedi3_hip"], "pymod": "antiAliasing",
+    "params": [{"key": "opencl", "label": "Use OpenCL (nnedi3cl)", "type": "bool", "default": False}],
+    "code": SELUR_IMPORT + "from antiAliasing import nnedi3aa\nclip = nnedi3aa(clip, opencl=$opencl)",
+}
+
+FILTERS["selur_aaf"] = {
+    "name": "Anti-alias (aaf, fine lines)",
+    "desc": "aaf: an edge-directed anti-alias aimed at fine diagonal lines (text, thin line art). Needs an edge-directed resize plugin (nnedi3 or eedi2), which this UI does not install: put the DLL in your VapourSynth plugins folder first." + _SELUR_NOTE,
+    "plugins": ["znedi3|nnedi3|nnedi3cl|nnedi3_hip"], "pymod": "antiAliasing",
+    "params": [
+        {"key": "mode", "label": "Mode", "type": "select", "default": "repair", "options": ["repair", "sharpen", "both"]},
+        {"key": "aas", "label": "Strength (aas)", "type": "float", "default": -0.7, "min": -1, "max": 1, "step": 0.05},
+        {"key": "aay", "label": "Threshold (aay)", "type": "int", "default": 28, "min": 0, "max": 255},
+    ],
+    "code": SELUR_IMPORT + "from antiAliasing import aaf\nclip = aaf(clip, mode=$mode, aas=$aas, aay=$aay)",
+}
+
+FILTERS["selur_santiag"] = {
+    "name": "Anti-alias (santiag, custom)",
+    "desc": "santiag: the configurable anti-alias pipeline. Pick a resize for the vertical and the horizontal pass;  Needs an edge-directed resize plugin (nnedi3 or eedi2), which this UI does not install: put the DLL in your VapourSynth plugins folder first."
+            "'nnedi3' plus 'nnedi3' is the usual high-quality choice." + _SELUR_NOTE,
+    "plugins": ["znedi3|nnedi3|eedi3m|eedi2"], "pymod": "antiAliasing",
+    "params": [
+        {"key": "typeh", "label": "Horizontal pass", "type": "select", "default": "nnedi3",
+         "options": ["nnedi3", "eedi2", "eedi3", "spline36", "lanczos"]},
+        {"key": "typev", "label": "Vertical pass", "type": "select", "default": "nnedi3",
+         "options": ["nnedi3", "eedi2", "eedi3", "spline36", "lanczos"]},
+        {"key": "opencl", "label": "Use OpenCL", "type": "bool", "default": False},
+    ],
+    "code": SELUR_IMPORT + (
+             "from antiAliasing import santiag\n"
+             "clip = santiag(clip, typeh=$typeh, typev=$typev, opencl=$opencl)"),
+}
+
+# --- artifacts: spots, scratches, stripes, flicker (artifacts.py, fromDoom9.py)
+FILTERS["selur_despot"] = {
+    "name": "Remove spots (DeSpot)",
+    "desc": "DeSpot: removes short-lived spots (dust, dirt, dropouts) by comparing each pixel with its temporal "
+            "neighbourhood. Run it before the upscale so the model does not sharpen the dirt. Tune it in the module "
+            "for anything unusual - it takes no simple numeric knobs." + _SELUR_NOTE,
+    "plugins": ["zsmooth|vszip"], "pymod": "artifacts",
+    "params": [],
+    "code": SELUR_IMPORT + "from artifacts import DeSpot\nclip = DeSpot(clip)",
+}
+
+FILTERS["selur_removespots"] = {
+    "name": "Remove spots (RemoveSpots)",
+    "desc": "RemoveSpots: a temporal median with a luma guard, for heavier dirt than DeSpot handles. Slower, but it "
+            "keeps detail that a plain median would smear." + _SELUR_NOTE,
+    "plugins": ["zsmooth|vszip|mv"], "pymod": "artifacts",
+    "params": [
+        {"key": "limit", "label": "Limit (max change)", "type": "int", "default": 16, "min": 0, "max": 255},
+        {"key": "grey", "label": "Only luma", "type": "bool", "default": False},
+    ],
+    "code": SELUR_IMPORT + "from artifacts import RemoveSpots\nclip = RemoveSpots(clip, grey=$grey, limit=$limit)",
+}
+
+FILTERS["selur_descratch"] = {
+    "name": "Remove scratches (DescratchHighPass)",
+    "desc": "DescratchHighPass: finds thin, high-contrast lines (scratches, hair) with a high-pass mask and replaces "
+            "them with a temporal median." + _SELUR_NOTE,
+    "plugins": ["zsmooth|vszip|mv"], "pymod": "artifacts",
+    "params": [
+        {"key": "gain", "label": "Scratch sensitivity (gain)", "type": "float", "default": 6.0, "min": 0, "max": 40, "step": 0.5},
+        {"key": "hradius", "label": "Mask radius", "type": "int", "default": 8, "min": 1, "max": 32},
+        {"key": "limit", "label": "Limit", "type": "float", "default": 4.0, "min": 0, "max": 100, "step": 0.5},
+    ],
+    "code": SELUR_IMPORT + (
+             "from artifacts import DescratchHighPass\n"
+             "clip = DescratchHighPass(clip, gain=$gain, hradius=$hradius, limit=$limit)"),
+}
+
+FILTERS["selur_destripe"] = {
+    "name": "Remove stripes (DeStripe)",
+    "desc": "DeStripe: removes horizontal/vertical stripes (tape dropouts, scanner banding) by comparing each pixel "
+            "with its neighbours along the stripe direction." + _SELUR_NOTE,
+    "pymod": "fromDoom9",
+    "params": [
+        {"key": "thr", "label": "Threshold", "type": "int", "default": 256, "min": 0, "max": 256},
+        {"key": "rad", "label": "Radius", "type": "int", "default": 2, "min": 1, "max": 16},
+        {"key": "vertical", "label": "Vertical stripes", "type": "bool", "default": False},
+    ],
+    "code": SELUR_IMPORT + (
+             "from fromDoom9 import DeStripe\n"
+             "clip = DeStripe(clip, thr=$thr, rad=$rad, vertical=$vertical)"),
+}
+
+FILTERS["selur_deflicker"] = {
+    "name": "Remove flicker (Small_Deflicker)",
+    "desc": "Small_Deflicker: flattens frame-to-frame brightness changes (old transfers, animation shot on film)." + _SELUR_NOTE,
+    "pymod": "fromDoom9",
+    "params": [
+        {"key": "preset", "label": "Preset (0-4)", "type": "int", "default": 2, "min": 0, "max": 4},
+        {"key": "cnr", "label": "Chroma noise reduction", "type": "bool", "default": False},
+    ],
+    "code": SELUR_IMPORT + "from fromDoom9 import Small_Deflicker\nclip = Small_Deflicker(clip, preset=$preset, cnr=$cnr)",
+}
+
+# --- colour / levels / white balance (color.py)
+FILTERS["selur_smoothlevels"] = {
+    "name": "Levels (SmoothLevels)",
+    "desc": "SmoothLevels: levels that roll off smoothly instead of hard-clipping, with an optional limiter. Use it to "
+            "lift shadows, tame highlights or raise contrast without banding." + _SELUR_NOTE,
+    "plugins": ["zsmooth|vszip"], "pymod": "color",
+    "params": [
+        {"key": "input_low", "label": "Input black", "type": "int", "default": 16, "min": 0, "max": 255},
+        {"key": "gamma", "label": "Gamma", "type": "float", "default": 1.0, "min": 0.1, "max": 10, "step": 0.05},
+        {"key": "input_high", "label": "Input white", "type": "int", "default": 235, "min": 0, "max": 255},
+        {"key": "output_low", "label": "Output black", "type": "int", "default": 16, "min": 0, "max": 255},
+        {"key": "output_high", "label": "Output white", "type": "int", "default": 235, "min": 0, "max": 255},
+        {"key": "chroma", "label": "Chroma processing", "type": "int", "default": 50, "min": 0, "max": 100},
+    ],
+    "code": SELUR_IMPORT + (
+             "from color import SmoothLevels\n"
+             "clip = SmoothLevels(clip, input_low=$input_low, gamma=$gamma, input_high=$input_high, "
+             "output_low=$output_low, output_high=$output_high, chroma=$chroma)"),
+}
+
+FILTERS["selur_autowhite"] = {
+    "name": "White balance (AutoWhite)",
+    "desc": "AutoWhite: measures each frame and corrects the white balance so the brightest areas become neutral. "
+            "Handy for old transfers with a colour cast." + _SELUR_NOTE,
+    "pymod": "color",
+    "params": [],
+    "code": SELUR_IMPORT + "from color import AutoWhite\nclip = AutoWhite(clip)",
+}
+
+FILTERS["selur_autogain"] = {
+    "name": "Auto gain (AutoGain)",
+    "desc": "AutoGain: raises the exposure of dark frames towards a target, smoothly and with scene-change detection. "
+            "A light auto-exposure correction." + _SELUR_NOTE,
+    "pymod": "color",
+    "params": [
+        {"key": "strength", "label": "Strength", "type": "float", "default": 0.5, "min": 0, "max": 1, "step": 0.05},
+        {"key": "gain_limit", "label": "Gain limit", "type": "float", "default": 1.0, "min": 0, "max": 4, "step": 0.1},
+        {"key": "darken", "label": "Also darken bright frames", "type": "bool", "default": False},
+    ],
+    "code": SELUR_IMPORT + "from color import AutoGain\nclip = AutoGain(clip, strength=$strength, gain_limit=$gain_limit, darken=$darken)",
+}
+
+FILTERS["selur_rgbadjust"] = {
+    "name": "Colour balance (RGBAdjust)",
+    "desc": "RGBAdjust: per-channel gain and bias, or a single hue tint with the 'tweak' helper below. Use the bias "
+            "to remove a constant colour cast." + _SELUR_NOTE,
+    "pymod": "color",
+    "params": [
+        {"key": "r", "label": "Red gain", "type": "float", "default": 1.0, "min": 0, "max": 4, "step": 0.01},
+        {"key": "g", "label": "Green gain", "type": "float", "default": 1.0, "min": 0, "max": 4, "step": 0.01},
+        {"key": "b", "label": "Blue gain", "type": "float", "default": 1.0, "min": 0, "max": 4, "step": 0.01},
+        {"key": "rb", "label": "Red bias", "type": "float", "default": 0.0, "min": -0.5, "max": 0.5, "step": 0.01},
+        {"key": "gb", "label": "Green bias", "type": "float", "default": 0.0, "min": -0.5, "max": 0.5, "step": 0.01},
+        {"key": "bb", "label": "Blue bias", "type": "float", "default": 0.0, "min": -0.5, "max": 0.5, "step": 0.01},
+    ],
+    "code": SELUR_IMPORT + (
+             "from color import RGBAdjust\n"
+             "clip = RGBAdjust(clip, r=$r, g=$g, b=$b, rb=$rb, gb=$gb, bb=$bb)"),
+}
+
+FILTERS["selur_tweak"] = {
+    "name": "Hue / saturation / brightness (Tweak)",
+    "desc": "Tweak: rotate the hue, scale saturation and shift brightness or contrast. The classic quick colour "
+            "adjustment." + _SELUR_NOTE,
+    "pymod": "color",
+    "params": [
+        {"key": "hue", "label": "Hue (degrees)", "type": "float", "default": 0.0, "min": -180, "max": 180, "step": 1},
+        {"key": "sat", "label": "Saturation", "type": "float", "default": 1.0, "min": 0, "max": 4, "step": 0.02},
+        {"key": "bright", "label": "Brightness", "type": "float", "default": 0.0, "min": -1, "max": 1, "step": 0.02},
+        {"key": "cont", "label": "Contrast", "type": "float", "default": 1.0, "min": 0, "max": 4, "step": 0.02},
+    ],
+    "code": SELUR_IMPORT + "from color import Tweak\nclip = Tweak(clip, hue=$hue, sat=$sat, bright=$bright, cont=$cont)",
+}
+
+FILTERS["selur_limitfilter"] = {
+    "name": "Limit change (LimitFilter)",
+    "desc": "LimitFilter: caps how far a filtered clip may differ from the source - a safety net that stops a filter "
+            "from inventing detail. It works best after a filter, with 'src' wired in Custom code." + _SELUR_NOTE,
+    "pymod": "color",
+    "params": [
+        {"key": "thr", "label": "Threshold", "type": "float", "default": 0.25, "min": 0, "max": 1, "step": 0.01},
+        {"key": "elast", "label": "Elasticity", "type": "float", "default": 2.0, "min": 1, "max": 10, "step": 0.1},
+    ],
+    "code": SELUR_IMPORT + "from color import LimitFilter\nclip = LimitFilter(clip, original, thr=$thr, elast=$elast)",
+}
+
+# --- chroma problems (chromashift.py, derainbow.py, decrawl.py, chromaBleeding.py, autoChromaFix.py)
+FILTERS["selur_chromashift"] = {
+    "name": "Chroma position (ChromaShift)",
+    "desc": "ChromaShift: moves the chroma planes by whole pixels. DVD/BD transfers of the same title often disagree "
+            "by one or two pixels - fix that here before comparing or merging them." + _SELUR_NOTE,
+    "pymod": "chromashift",
+    "params": [
+        {"key": "left", "label": "Chroma left (px)", "type": "int", "default": 0, "min": 0, "max": 16},
+        {"key": "right", "label": "Chroma right (px)", "type": "int", "default": 0, "min": 0, "max": 16},
+        {"key": "top", "label": "Chroma up (px)", "type": "int", "default": 0, "min": 0, "max": 16},
+        {"key": "bottom", "label": "Chroma down (px)", "type": "int", "default": 0, "min": 0, "max": 16},
+    ],
+    "code": SELUR_IMPORT + (
+             "from chromashift import ChromaShift\n"
+             "clip = ChromaShift(clip, shift_left=$left, shift_right=$right, shift_top=$top, shift_bottom=$bottom)"),
+}
+
+FILTERS["selur_derainbow"] = {
+    "name": "Remove rainbow (LUTDeRainbow)",
+    "desc": "LUTDeRainbow: removes rainbow artifacts (colour fringes on high-contrast edges, common on VHS) by "
+            "replacing the chroma of thin structures with the neighbours'." + _SELUR_NOTE,
+    "pymod": "derainbow",
+    "params": [
+        {"key": "cthresh", "label": "Chroma threshold", "type": "int", "default": 10, "min": 0, "max": 255},
+        {"key": "ythresh", "label": "Luma threshold", "type": "int", "default": 10, "min": 0, "max": 255},
+    ],
+    "code": SELUR_IMPORT + "from derainbow import LUTDeRainbow\nclip = LUTDeRainbow(clip, cthresh=$cthresh, ythresh=$ythresh)",
+}
+
+FILTERS["selur_chubbyrain"] = {
+    "name": "Remove rainbow (ChubbyRain2)",
+    "desc": "ChubbyRain2: a newer, motion-aware rainbow remover. Stronger than LUTDeRainbow on moving footage." + _SELUR_NOTE,
+    "plugins": ["mv"], "pymod": "derainbow",
+    "params": [
+        {"key": "th", "label": "Threshold", "type": "int", "default": 10, "min": 0, "max": 255},
+        {"key": "radius", "label": "Radius", "type": "int", "default": 10, "min": 1, "max": 32},
+        {"key": "interlaced", "label": "Interlaced source", "type": "bool", "default": False},
+    ],
+    "code": SELUR_IMPORT + "from derainbow import ChubbyRain2\nclip = ChubbyRain2(clip, th=$th, radius=$radius, interlaced=$interlaced)",
+}
+
+FILTERS["selur_lutdecrawl"] = {
+    "name": "Remove crawl (LUTDeCrawl)",
+    "desc": "LUTDeCrawl: removes 'crawling' dots - single pixels of wrong colour that move around on VHS/digital noise "
+            "in flat areas." + _SELUR_NOTE,
+    "pymod": "decrawl",
+    "params": [
+        {"key": "ythresh", "label": "Luma threshold", "type": "int", "default": 10, "min": 0, "max": 255},
+        {"key": "cthresh", "label": "Chroma threshold", "type": "int", "default": 10, "min": 0, "max": 255},
+        {"key": "maxdiff", "label": "Max difference", "type": "int", "default": 50, "min": 0, "max": 255},
+    ],
+    "code": SELUR_IMPORT + "from decrawl import LUTDeCrawl\nclip = LUTDeCrawl(clip, ythresh=$ythresh, cthresh=$cthresh, maxdiff=$maxdiff)",
+}
+
+FILTERS["selur_fixchromableeding"] = {
+    "name": "Fix chroma bleeding",
+    "desc": "FixChromaBleedingMod: shrinks the chroma that bleeds across sharp edges (red-on-black text, colour "
+            "fringes). It moves colour back into the edges it belongs to." + _SELUR_NOTE,
+    "pymod": "chromaBleeding",
+    "params": [
+        {"key": "cx", "label": "Mask radius X", "type": "int", "default": 4, "min": 0, "max": 24},
+        {"key": "cy", "label": "Mask radius Y", "type": "int", "default": 4, "min": 0, "max": 24},
+        {"key": "thr", "label": "Threshold", "type": "float", "default": 4.0, "min": 0, "max": 50, "step": 0.5},
+        {"key": "strength", "label": "Strength", "type": "float", "default": 0.8, "min": 0, "max": 1, "step": 0.05},
+    ],
+    "code": SELUR_IMPORT + (
+             "from chromaBleeding import FixChromaBleedingMod\n"
+             "clip = FixChromaBleedingMod(clip, cx=$cx, cy=$cy, thr=$thr, strength=$strength)"),
+}
+
+FILTERS["selur_autochromafix"] = {
+    "name": "Auto chroma alignment (AutoChromaFix)",
+    "desc": "AutoChromaFix: measures the chroma against the luma of a reference frame and shifts it to line up, "
+            "automatically. For sources whose chroma sits a pixel or two off." + _SELUR_NOTE,
+    "plugins": ["mv"], "pymod": "autoChromaFix",
+    "params": [
+        {"key": "accuracy", "label": "Accuracy", "type": "float", "default": 0.25, "min": 0.01, "max": 1, "step": 0.01},
+        {"key": "maxshift", "label": "Max shift", "type": "int", "default": 2, "min": 0, "max": 8},
+        {"key": "show", "label": "Print the measured shift on the video (debug overlay)", "type": "bool", "default": False},
+    ],
+    "code": SELUR_IMPORT + (
+             "from autoChromaFix import AutoChromaFix\n"
+             "import inspect as _insp\n"
+             "_acf_kw = dict(accuracy=$accuracy, maxshift=$maxshift)\n"
+             "try:\n"
+             "    if 'nodisplay' in _insp.signature(AutoChromaFix).parameters:\n"
+             "        _acf_kw['nodisplay'] = not $show      # the script writes 'U: h=.. v=..' onto the frame unless this is True\n"
+             "except (TypeError, ValueError):\n"
+             "    pass\n"
+             "clip = AutoChromaFix(clip, **_acf_kw)"),
+}
+
+# --- film dirt (removeDirt.py, DustDenoise.py, RainbowSmooth.py)
+FILTERS["selur_removedirt"] = {
+    "name": "Remove dirt (RemoveDirt)",
+    "desc": "RemoveDirt: the classic dust/dirt remover for film scans (a temporal median compared with the frame). "
+            "Run it before the upscale so the model does not magnify the dirt." + _SELUR_NOTE,
+    "plugins": ["zsmooth|vszip"], "pymod": "removeDirt",
+    "params": [
+        {"key": "limit", "label": "Limit", "type": "int", "default": 10, "min": 0, "max": 255},
+        {"key": "repmode", "label": "Repair mode", "type": "int", "default": 16, "min": 0, "max": 32},
+        {"key": "remgrainmode", "label": "Remove grain mode", "type": "int", "default": 17, "min": 0, "max": 32},
+    ],
+    "code": SELUR_IMPORT + (
+             "from removeDirt import RemoveDirt\n"
+             "clip = RemoveDirt(clip, limit=$limit, repmode=$repmode, remgrainmode=$remgrainmode)"),
+}
+
+FILTERS["selur_removedirtmc"] = {
+    "name": "Remove dirt, motion compensated (RemoveDirtMC)",
+    "desc": "RemoveDirtMC: dirt removal with motion compensation (MVTools), so moving objects are not mistaken for "
+            "dirt. Slower, much better on action." + _SELUR_NOTE,
+    "plugins": ["zsmooth|vszip", "mv"], "pymod": "removeDirt",
+    "params": [
+        {"key": "limit", "label": "Limit", "type": "int", "default": 6, "min": 0, "max": 255},
+        {"key": "repmode", "label": "Repair mode", "type": "int", "default": 0, "min": 0, "max": 32},
+        {"key": "remgrainmode", "label": "Remove grain mode", "type": "int", "default": 0, "min": 0, "max": 32},
+        {"key": "block_size", "label": "Block size", "type": "int", "default": 16, "min": 4, "max": 32},
+    ],
+    "code": SELUR_IMPORT + (
+             "from removeDirt import RemoveDirtMC\n"
+             "clip = RemoveDirtMC(clip, limit=$limit, repmode=$repmode, remgrainmode=$remgrainmode, "
+             "block_size=$block_size)"),
+}
+
+FILTERS["selur_dustdenoise"] = {
+    "name": "Remove dust (DustDenoise)",
+    "desc": "DustDenoise: a configurable dust remover with motion compensation and edge protection. The most capable "
+            "of the dirt filters; it is also the heaviest." + _SELUR_NOTE,
+    "plugins": ["mv"], "pymod": "DustDenoise",
+    "params": [
+        {"key": "limit", "label": "Limit (0 = profile)", "type": "int", "default": 0, "min": 0, "max": 255},
+        {"key": "edge_thresh", "label": "Edge threshold", "type": "int", "default": 32, "min": 0, "max": 255},
+        {"key": "tr", "label": "Temporal radius", "type": "int", "default": 2, "min": 0, "max": 6},
+    ],
+    "code": SELUR_IMPORT + (
+             "from DustDenoise import DustDenoise\n"
+             "clip = DustDenoise(clip, limit=($limit or None), edge_thresh=$edge_thresh, tr=$tr)"),
+}
+
+FILTERS["selur_rainbowsmooth"] = {
+    "name": "Remove rainbow (RainbowSmooth, smooth)",
+    "desc": "RainbowSmooth: smooths rainbow bands away with a blurred chroma, blended back where the colour differs "
+            "most. A gentler alternative to the LUT-based removers." + _SELUR_NOTE,
+    "pymod": "RainbowSmooth",
+    "params": [
+        {"key": "radius", "label": "Radius", "type": "int", "default": 3, "min": 1, "max": 16},
+        {"key": "lthresh", "label": "Low threshold", "type": "int", "default": 0, "min": 0, "max": 255},
+        {"key": "hthresh", "label": "High threshold", "type": "int", "default": 220, "min": 0, "max": 255},
+    ],
+    "code": SELUR_IMPORT + (
+             "from RainbowSmooth import RainbowSmooth\n"
+             "clip = RainbowSmooth(clip, radius=$radius, lthresh=$lthresh, hthresh=$hthresh)"),
+}
+
+# --- look / grain (addGrain.py, masked.py, proToon.py, rekt.py)
+FILTERS["selur_grainfactory"] = {
+    "name": "Add grain (GrainFactory3)",
+    "desc": "GrainFactory3: adds three layers of synthetic film grain, weighted by brightness. Use it after a clean "
+            "upscale to get the film look back (or to hide remaining banding)." + _SELUR_NOTE,
+    "plugins": ["mv"], "pymod": "addGrain",
+    "params": [
+        {"key": "g1str", "label": "Grain in highlights", "type": "float", "default": 7.0, "min": 0, "max": 40, "step": 0.5},
+        {"key": "g2str", "label": "Grain in midtones", "type": "float", "default": 5.0, "min": 0, "max": 40, "step": 0.5},
+        {"key": "g3str", "label": "Grain in shadows", "type": "float", "default": 3.0, "min": 0, "max": 40, "step": 0.5},
+    ],
+    "code": SELUR_IMPORT + (
+             "from addGrain import GrainFactory3\n"
+             "clip = GrainFactory3(clip, g1str=$g1str, g2str=$g2str, g3str=$g3str)"),
+}
+
+FILTERS["selur_protoon"] = {
+    "name": "Toon look (proToon)",
+    "desc": "proToon: the full version of the line darkening, with line protection, an optional mask and edge-drawn "
+            "support. For animation going through an upscale." + _SELUR_NOTE,
+    "pymod": "proToon",
+    "params": [
+        {"key": "strength", "label": "Line darkening", "type": "float", "default": 48, "min": 0, "max": 200, "step": 1},
+        {"key": "luma_cap", "label": "Luma cap", "type": "int", "default": 191, "min": 0, "max": 255},
+        {"key": "threshold", "label": "Threshold", "type": "int", "default": 4, "min": 0, "max": 255},
+        {"key": "thinning", "label": "Line thinning", "type": "float", "default": 0, "min": 0, "max": 100, "step": 1},
+        {"key": "sharpen", "label": "Sharpen the lines", "type": "bool", "default": True},
+    ],
+    "code": SELUR_IMPORT + (
+             "from proToon import proToon\n"
+             "clip = proToon(clip, strength=$strength, luma_cap=$luma_cap, threshold=$threshold, "
+             "thinning=$thinning, sharpen=$sharpen)"),
+}
+
 TEXTURE_HELPER = '''\
 def _texture_transfer(clip, ref_path, radius=3, passes=1, edge=True, chroma=True, matrix="709"):
     """Lehmer-style merge: take the high-frequency detail (and optionally the chroma) of a reference clip
@@ -1168,19 +1834,43 @@ def _fpng():
     raise RuntimeError("Writing an image needs the vsfpng plugin (Settings > Install: vsfpng PNG writer, or: pip install vsfpng "
                        "with the Python your VapourSynth uses; it needs Python 3.12+).")
 
+def _idx_base(path):
+    # One folder for every index (the app sets VSU_INDEX_DIR), one file name per source file AND its size / date, so an
+    # edited file is indexed again and an unchanged one never is.
+    d = os.environ.get("VSU_INDEX_DIR")
+    if not d:
+        return None
+    try:
+        import hashlib
+        os.makedirs(d, exist_ok=True)
+        st = os.stat(path)
+        return os.path.join(d, hashlib.sha1(("%s|%d|%d" % (os.path.abspath(path), st.st_size, st.st_mtime_ns)).encode("utf-8")).hexdigest()[:20])
+    except OSError:
+        return None
+
+def _open_bs(path):
+    base = _idx_base(path)
+    if base:
+        try:
+            return core.bs.VideoSource(source=path, cachemode=4, cachepath=base)    # 4: always read AND write <base>.<track>.bsindex
+        except vs.Error as _e:
+            _log("BestSource index cache not used (%s)" % str(_e).strip()[:160])
+    return core.bs.VideoSource(source=path)
+
 def _load(path, prefer):
     if os.path.splitext(path)[1].lower() in {".png", ".jpg", ".jpeg", ".bmp", ".webp", ".tif", ".tiff", ".jp2", ".jxl", ".gif"}:
         return _load_image(path)
     order = {"bestsource": ["bs", "lsmas", "ffms2"],
              "lsmas": ["lsmas", "bs", "ffms2"],
              "ffms2": ["ffms2", "bs", "lsmas"]}[prefer]
+    base = _idx_base(path)
     for n in order:
         if n == "bs" and hasattr(core, "bs"):
-            return core.bs.VideoSource(source=path)
+            return _open_bs(path)
         if n == "lsmas" and hasattr(core, "lsmas"):
-            return core.lsmas.LWLibavSource(path)
+            return core.lsmas.LWLibavSource(path, cachefile=base + ".lwi") if base else core.lsmas.LWLibavSource(path)
         if n == "ffms2" and hasattr(core, "ffms2"):
-            return core.ffms2.Source(path)
+            return core.ffms2.Source(path, cachefile=base + ".ffindex") if base else core.ffms2.Source(path)
     raise RuntimeError("No source plugin available (need bs, lsmas or ffms2)")
 
 _SRC_PREFER = "bestsource"
@@ -1773,6 +2463,7 @@ def build_script(cfg: dict, input_path: str, mode: str = "encode", frame: int = 
             L.append(_rgb24 % "")
         L.append("")
 
+    L.append("# @@TAIL@@")        # everything above is independent of the frame number: the warm preview worker keeps it loaded
     if mode in ("preview_out", "preview_src"):
         if int(count) > 1:
             L.append(f"_pv0 = min({int(frame)}, clip.num_frames - 1)")
@@ -1795,6 +2486,31 @@ if _rep:
                    "src_width": _src_w, "src_height": _src_h}, _f)
 clip.set_output()''')
     return "\n".join(L) + "\n"
+
+
+def build_warm_script(app_dir: str, idle_seconds: float, trace_path: str = "") -> str:
+    """The script vspipe runs for the warm preview worker (warmd.py); it never renders a clip itself. The app passes
+    `vspipe -a port=<n> -a token=<t>`: the worker connects back to that local port."""
+    return ("import sys\n"
+            f"sys.path.insert(0, {str(app_dir)!r})\n"
+            "import vapoursynth as vs\n"
+            "import warmd\n"
+            f"warmd.main({str(app_dir)!r}, {float(idle_seconds)!r}, int(globals().get('port') or 0), "
+            f"str(globals().get('token') or ''), {str(trace_path)!r})\n"
+            "vs.core.std.BlankClip(length=1).set_output()\n")
+
+
+def build_index_script(input_path: str, plugin: str = "bestsource") -> str:
+    """A script that only opens the source (no model, no filters) so the source filter builds its index. Opening the
+    file is what indexes it: BestSource decodes it once and writes the index to its cache path, printing
+    "index progress N%" on stderr while it does. A clip still has to be the output node, but vspipe gets no output
+    file, so no frame is rendered. An image needs no index at all."""
+    if is_image(input_path):
+        return HEADER + SOURCE_LOADER + "_no_index_needed = True   # a still image is one frame\n"
+    return (HEADER + SOURCE_LOADER + f"_SRC_PREFER = {plugin!r}\n"
+            f"clip = _load({input_path!r}, _SRC_PREFER)\n"
+            "_log('source ready:', f'{clip.width}x{clip.height}', clip.num_frames, 'frames')\n"
+            "clip.set_output()\n")
 
 
 # --------------------------------------------------------------------------------------
@@ -1848,7 +2564,18 @@ FF_MATRIX = {
 SWS_MATRIX = {"709": "bt709", "470bg": "bt601", "170m": "bt601", "2020ncl": "bt2020"}
 
 
-def build_ffmpeg(cfg: dict, ffmpeg: str, source_file: str, out_file: str, matrix: str) -> list[str]:
+def live_output_args(path: str, matrix: str = "709", every: int = 1, width: int = 640) -> list[str]:
+    """A second ffmpeg output: a small JPEG of every `every`-th frame, overwritten each time (-update 1), so the UI can show
+    the frames as they come out of the pipeline. Goes AFTER the real output, so its options only apply to it."""
+    m = SWS_MATRIX.get(matrix, "bt709")
+    vf = ("select=not(mod(n\\,%d))," % every) if every > 1 else ""
+    vf += (f"scale=min({int(width)}\\,iw):-2:flags=fast_bilinear:in_color_matrix={m}:in_range=tv:"
+           f"out_color_matrix=bt601:out_range=pc,format=yuvj420p")      # JPEG is BT.601 full range
+    return ["-map", "0:v:0", "-an", "-sn", "-dn", "-vf", vf, "-q:v", "6", "-f", "image2", "-update", "1", path]
+
+
+def build_ffmpeg(cfg: dict, ffmpeg: str, source_file: str, out_file: str, matrix: str,
+                 live: str | None = None, live_every: int = 2) -> list[str]:
     cfg = _merge_cfg(cfg)
     e = cfg["encode"]
     bits = int(cfg["output"].get("bits", 10))
@@ -1912,22 +2639,54 @@ def build_ffmpeg(cfg: dict, ffmpeg: str, source_file: str, out_file: str, matrix
     if e.get("extra"):
         cmd += shlex.split(e["extra"], posix=False)
     cmd.append(out_file)
+    if live:
+        cmd += live_output_args(live, matrix, live_every)
     return cmd
 
 
-def build_preview_video_ffmpeg(ffmpeg: str, out_mp4: str, matrix: str) -> list[str]:
+# A 4K preview is ~8 MP per layer. The compare box draws two of them on top of each other (clip-path in slider
+# mode, visibility in click mode), and that much texture is enough to make a WebView2/GPU fall back to a black
+# surface. Previews are therefore capped to this box - never upscaled, aspect kept - and the native size is still
+# reported separately so labels and estimates keep using the real resolution.
+PREVIEW_MAX_W, PREVIEW_MAX_H = 2560, 1440
+
+
+def preview_size(w: int | None, h: int | None, max_w: int = PREVIEW_MAX_W, max_h: int = PREVIEW_MAX_H):
+    """Largest even size that fits the preview box, or None when the frame already fits (no rescale needed)."""
+    if not w or not h or w < 2 or h < 2:
+        return None
+    k = min(1.0, max_w / w, max_h / h)
+    if k >= 1.0:
+        return None
+    return max(2, int(w * k) // 2 * 2), max(2, int(h * k) // 2 * 2)
+
+
+def build_preview_video_ffmpeg(ffmpeg: str, out_mp4: str, matrix: str, size: tuple[int, int] | None = None,
+                               live: str | None = None) -> list[str]:
     """Short, near-lossless H.264 clip for the in-browser player (8-bit 4:2:0, even size, frame rate from the y4m header)."""
     m = SWS_MATRIX.get(matrix, "bt709")
-    return [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-f", "yuv4mpegpipe", "-i", "-",
-            "-vf", f"scale=trunc(iw/2)*2:trunc(ih/2)*2:in_color_matrix={m}:in_range=tv:out_color_matrix={m}:out_range=tv,format=yuv420p",
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "10", "-g", "12", "-pix_fmt", "yuv420p",
-            "-colorspace", {"bt601": "smpte170m"}.get(m, m), "-an", "-movflags", "+faststart", out_mp4]
+    scale = (f"scale={size[0]}:{size[1]}:flags=lanczos:" if size else "scale=trunc(iw/2)*2:trunc(ih/2)*2:")
+    cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-f", "yuv4mpegpipe", "-i", "-",
+           "-vf", scale + f"in_color_matrix={m}:in_range=tv:out_color_matrix={m}:out_range=tv,format=yuv420p",
+           "-c:v", "libx264", "-preset", "veryfast", "-crf", "10", "-g", "12", "-pix_fmt", "yuv420p",
+           "-colorspace", {"bt601": "smpte170m"}.get(m, m), "-an", "-movflags", "+faststart", out_mp4]
+    if live:
+        cmd += live_output_args(live, matrix, 1)
+    return cmd
 
 
-def build_preview_ffmpeg(ffmpeg: str, out_png: str, matrix: str) -> list[str]:
+def build_preview_ffmpeg(ffmpeg: str, out_png: str, matrix: str, size: tuple[int, int] | None = None) -> list[str]:
     m = SWS_MATRIX.get(matrix, "bt709")
+    scale = f"scale={size[0]}:{size[1]}:flags=lanczos:" if size else "scale="
     return [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-f", "yuv4mpegpipe", "-i", "-",
-            "-frames:v", "1", "-vf", f"scale=in_color_matrix={m}:in_range=tv,format=rgb24", out_png]
+            "-frames:v", "1", "-vf", f"{scale}in_color_matrix={m}:in_range=tv,format=rgb24", out_png]
+
+
+def browser_matrix(matrix: str) -> str:
+    """Matrix for ffmpeg's preview scale filter. y4m carries no colour tags, so ffmpeg reads it as tv-range BT.601;
+    a 2020 clip converted with 709 then looks far too dull in the compare box. Everything but 2020 is previewed as
+    709 (SD clips are off by a little, HD ones are exact), and 2020 keeps BT.2020 nc."""
+    return "2020ncl" if matrix == "2020ncl" else "709"
 
 
 # --------------------------------------------------------------------------------------
@@ -1964,8 +2723,16 @@ try:
 except Exception:
     res["vs_version"] = "unknown"
 res["pymods"] = {m: (importlib.util.find_spec(m) is not None) for m in
-                 ("vsmlrt", "havsfunc", "mvsfunc", "vstools", "vsdenoise", "vs_temporalfix", "onnx", "numpy",
-                  "degrain", "dehalo", "dering", "deblock")}
+                 ("vsmlrt", "havsfunc", "mvsfunc", "vstools", "vsdenoise", "vs_temporalfix", "onnx", "numpy")}
+# Selur's modules are copied into vs-scripts/selur_hybrid: check that folder first, so an unrelated PyPI package that
+# merely shares a name ("color", "edge", "denoise") cannot make a missing script look installed.
+_selur_dirs = [os.path.join(_p, "selur_hybrid") for _p in os.environ.get("VSU_PYPATH", "").split(os.pathsep) if _p]
+_SELUR_MODS = ("degrain", "dehalo", "dering", "deblock", "sharpen", "deband", "denoise", "antiAliasing",
+               "artifacts", "color", "chromashift", "derainbow", "decrawl", "removeDirt", "DustDenoise",
+               "RainbowSmooth", "chromaBleeding", "autoChromaFix", "addGrain", "proToon", "msmoosh",
+               "hysteria", "linedarken", "edge", "gaussblur", "fromDoom9", "deblendS", "helpers", "misc")
+res["pymods"].update({m: any(os.path.isfile(os.path.join(d, m + ".py")) for d in _selur_dirs) or
+                       (not _selur_dirs and importlib.util.find_spec(m) is not None) for m in _SELUR_MODS})
 res["backends"] = []
 res["vsmlrt_path"] = None
 try:

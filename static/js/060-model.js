@@ -10,6 +10,7 @@ function renderModels() {
   }
   updateModelNote();
   renderPvModels();
+  renderModelFly();
 }
 function updateModelNote() {
   const m = S.models.find(x => x.path === cfg.model.path);
@@ -37,6 +38,7 @@ function renderBackends() {
   const bp = cfg.model.backend_params[b.id] ??= {};
   b.params.filter(p => !p.hidden).forEach(p => box.append(paramField(p, bp[p.key] ?? p.default, v => { bp[p.key] = v; changed(); })));
   updateTileNote();
+  renderModelFly();
 }
 function updateModelInfo() {
   const el_ = $("#modelInfo"), m = S.models.find(x => x.path === cfg.model.path), i = m && m.info;
@@ -61,4 +63,13 @@ function updateTileNote() {
   if (b?.needs_tile && !(cfg.model.tile > 0)) { n.className = "note warn"; n.textContent = "This backend compiles for one fixed input shape. Full-frame input means a big compile and lots of VRAM on 8 GB; use a tile (e.g. 256–512)."; }
   else if (cfg.model.tile > 0 && cfg.model.overlap * 2 >= cfg.model.tile) { n.className = "note warn"; n.textContent = "Overlap is too large for this tile size."; }
   else { n.className = "note"; n.textContent = cfg.model.tile > 0 ? "Smaller tiles use less VRAM but cost speed (more overlap work). Each new tile size triggers a fresh model compile." : ""; }
+}
+/* Models fly-out (header > Models): the same model pick plus the .pth -> ONNX converter */
+function renderModelFly() {
+  const sel = $("#modelSelFly"); if (!sel) return;
+  fillSelect(sel, [{ value: "", label: "— no model (filters only) —" },
+    ...S.models.map(m => ({ value: m.path, label: `${m.rel}  (${m.size_mb} MB` + (((m.meta && m.meta.scale) || m.scale_hint) ? `, ~${(m.meta && m.meta.scale) || m.scale_hint}x` : "") + ")" }))], cfg.model.path);
+  if (cfg.model.path && !S.models.some(m => m.path === cfg.model.path)) sel.append(el("option", { value: cfg.model.path }, cfg.model.path));
+  const note = $("#modelNoteFly"); if (note) { note.textContent = cfg.model.path ? "" : "Pick a model here, or convert a .pth checkpoint to ONNX."; note.style.display = note.textContent ? "" : "none"; }
+  const desc = $("#modelFlyDesc"); if (desc) desc.textContent = (S.backends.find(x => x.id === cfg.model.backend) || {}).name || "";
 }

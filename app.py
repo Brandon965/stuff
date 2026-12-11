@@ -29,8 +29,10 @@ import estimate
 import installer
 import pkgsearch
 import qutil
+import vindex
 
 import vsgen
+import warm
 
 BASE = Path(__file__).parent.resolve()
 DATA = BASE / "data"
@@ -39,7 +41,7 @@ SETTINGS_FILE = DATA / "settings.json"
 PRESETS_FILE = DATA / "presets.json"
 MODEL_META_FILE = DATA / "model_meta.json"     # tags / notes / favourite / last used per model file
 SPEED = estimate.SpeedStore(DATA / "speed.json")
-for d in (DATA, JOBS_DIR, BASE / "models"):
+for d in (DATA, JOBS_DIR, BASE / "models", DATA / "index"):
     d.mkdir(parents=True, exist_ok=True)
 
 IS_WIN = os.name == "nt"
@@ -61,6 +63,7 @@ DEFAULT_SETTINGS = {
     "extra_env": "",               # KEY=VALUE per line (e.g. ROCM_PATH=..., HSA_OVERRIDE_GFX_VERSION=...)
     "compare_mode": "slider",      # preview comparison: "slider" (drag a divider) or "click" (click to switch A/B)
     "accent_color": "#0d66d0",     # signature accent colour (#rrggbb) used by the UI theme
+    "warm_minutes": 10,            # keep the source + model loaded this long after a preview (0 = start fresh every time)
 }
 _lock = threading.RLock()
 
@@ -108,6 +111,7 @@ def make_env(settings: dict | None = None) -> dict:
             k, v = line.split("=", 1)
             env[k.strip()] = v.strip()
     env["PYTHONUNBUFFERED"] = "1"
+    env["VSU_INDEX_DIR"] = str(DATA / "index")      # source indexes live here: found again by every preview and render
     return env
 
 
@@ -234,6 +238,7 @@ class Job:
             "started": self.started, "finished": self.finished,
             "model": vsgen.model_label(self.cfg) or "", "backend": m.get("backend"),
             "paused": self.paused, "qpos": (QUEUE.index(self.id) if self.id in QUEUE else None),
+            "live": self.status == "running" and (JOBS_DIR / self.id / "live.jpg").is_file(),
         }
 
 
@@ -432,6 +437,9 @@ def run_range_preview(job, spawn_vspipe, wait_for_report, env, ffmpeg, jobdir, s
         mp4, png = jobdir / f"{tag}.mp4", jobdir / f"{tag}.png"
         mp4.unlink(missing_ok=True)
         png.unlink(missing_ok=True)
+        live = jobdir / "live.jpg"
+        live.unlink(missing_ok=True)
+        job.result["live_tag"] = tag
         p, report, t = spawn_vspipe(mode, tag, ["-c", "y4m"], "-", frame=frame, count=count)
         info = wait_for_report(job, p, report)
         if not info:
@@ -446,7 +454,9 @@ def run_range_preview(job, spawn_vspipe, wait_for_report, env, ffmpeg, jobdir, s
         job.progress["total"] = int(info["frames"]) * 2
         if tag == "out":
             job.progress["frame"] = int(info["frames"])
-        fcmd = vsgen.build_preview_video_ffmpeg(ffmpeg, str(mp4), info["matrix"])
+        fcmd = vsgen.build_preview_video_ffmpeg(ffmpeg, str(mp4), info["matrix"],
+                                                vsgen.preview_size(info["width"], info["height"]),
+                                                live=str(live) if job.extra.get("live", True) else None)
         f = subprocess.Popen(fcmd, stdin=p.stdout, stderr=subprocess.PIPE, env=env, **NOWIN)
         job.procs.append(f)
         p.stdout.close()
@@ -460,6 +470,7 @@ def run_range_preview(job, spawn_vspipe, wait_for_report, env, ffmpeg, jobdir, s
         if not mp4.exists() or mp4.stat().st_size == 0:
             h = exit_hint(p.returncode) or exit_hint(f.returncode)
             raise RuntimeError(f"preview {tag} range failed" + (f" ({h})" if h else "") + " - see log")
+        live.unlink(missing_ok=True)
         subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", str(mp4), "-frames:v", "1", str(png)],
                        env=env, timeout=120, **NOWIN)
         job.result[f"{tag}_size"] = f"{info['width']}x{info['height']}"
@@ -536,6 +547,54 @@ def run_stage_bench(job, spawn_vspipe, wait_for_report, env, ffmpeg, jobdir, sta
     job.result["init_seconds"] = round(time.time() - started, 1)
 
 
+WARM = warm.Warm(BASE, DATA / "warm", log=lambda s: consolelog.add("upscale", s))
+
+
+def run_warm_preview(job, s, env, vspipe, ffmpeg, jobdir, started, frame, count, src_only) -> bool:
+    """Preview through the warm worker: the source and model stay loaded between previews (see warmd.py). Does the same
+    jobs as the normal path (source side, result side; one frame -> PNG, a range -> MP4 + first-frame PNG)."""
+    is_range = count > 1 and not src_only
+    passes = [("src", "preview_src")] if src_only else [("src", "preview_src"), ("out", "preview_out")]
+    idle = max(0.0, float(s.get("warm_minutes") or 0)) * 60
+    for tag, mode in passes:
+        script, report = jobdir / f"{tag}.vpy", jobdir / f"{tag}.json"
+        out = jobdir / (f"{tag}.mp4" if is_range else f"{tag}.png")
+        png = jobdir / f"{tag}.png"
+        live = jobdir / "live.jpg"
+        for f in (report, out, png, live):
+            f.unlink(missing_ok=True)
+        script.write_text(vsgen.build_script(job.cfg, job.input, mode=mode, frame=frame, count=count if is_range else 1), encoding="utf-8")
+        job.result["live_tag"] = tag
+        base = count if (is_range and tag == "out") else 0
+
+        def prog(done, total, fps, base=base):
+            job.progress.update(frame=base + done, total=count * 2 if is_range else total, fps=fps)
+
+        res = WARM.request(job, {"script": str(script), "report": str(report), "kind": "range" if is_range else "frame",
+                                 "ffmpeg": ffmpeg, "out": str(out),
+                                 "live": str(live) if is_range and job.extra.get("live", True) else None},
+                           vspipe, env, idle, prog)
+        live.unlink(missing_ok=True)
+        if res.get("cancelled") or job.cancel.is_set():
+            return True
+        info = res["info"]
+        if not out.exists() or out.stat().st_size == 0:
+            raise RuntimeError(f"preview {tag} failed - see log")
+        if is_range:
+            subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", str(out), "-frames:v", "1", str(png)],
+                           env=env, timeout=120, **NOWIN)
+            job.result[f"{tag}_video"] = f"/api/jobs/{job.id}/file/{tag}.mp4"
+            job.result["frames"] = int(info["frames"])
+            job.result["fps"] = info["fps_num"] / max(info["fps_den"], 1)
+        job.result[f"{tag}_size"] = f"{info['width']}x{info['height']}"
+        job.result[f"{tag}_img"] = f"/api/jobs/{job.id}/file/{tag}.png"
+        ps = vsgen.preview_size(info["width"], info["height"])
+        if ps and not is_range:
+            job.result[f"{tag}_preview_size"] = f"{ps[0]}x{ps[1]}"
+        job.result["init_seconds"] = round(time.time() - started, 1)
+    return True
+
+
 def run_job(job: Job) -> None:
     s = get_settings()
     env = make_env(s)
@@ -545,6 +604,8 @@ def run_job(job: Job) -> None:
     jobdir = JOBS_DIR / job.id
     jobdir.mkdir(parents=True, exist_ok=True)
     started = time.time()
+    if job.kind != "preview":
+        WARM.stop("a render or benchmark is starting: it needs the GPU memory")
 
     def spawn_vspipe(mode: str, tag: str, extra_args: list[str], outfile: str, frame: int = 0, stage: str | None = None,
                      count: int = 1):
@@ -585,11 +646,19 @@ def run_job(job: Job) -> None:
     if job.kind == "preview":
         frame = int(job.extra.get("frame", 0))
         count = int(job.extra.get("count", 1) or 1)
-        if vsgen.is_image(job.input):
+        src_only = bool(job.extra.get("src_only"))          # timeline click: just the source frame, no model / filters
+        modes = [("src", "preview_src")] if src_only else [("src", "preview_src"), ("out", "preview_out")]
+        if vsgen.is_image(job.input) and not src_only:
             return run_image_preview(job, spawn_vspipe, wait_for_report, started)
-        if count > 1:
+        if not vsgen.is_image(job.input) and float(s.get("warm_minutes") or 0) > 0:
+            try:
+                if run_warm_preview(job, s, env, vspipe, ffmpeg, jobdir, started, frame, count, src_only):
+                    return
+            except warm.WarmUnavailable as e:
+                job.logline(f"[warm] not used: {e} - starting vspipe the normal way")
+        if count > 1 and not src_only:
             return run_range_preview(job, spawn_vspipe, wait_for_report, env, ffmpeg, jobdir, started, frame, count)
-        for tag, mode in (("src", "preview_src"), ("out", "preview_out")):
+        for tag, mode in modes:
             png = jobdir / f"{tag}.png"
             png.unlink(missing_ok=True)
             p, report, t = spawn_vspipe(mode, tag, ["-s", "0", "-e", "0", "-c", "y4m"], "-", frame=frame)
@@ -603,7 +672,8 @@ def run_job(job: Job) -> None:
                 if h:
                     job.logline("[vspipe] " + h)
                 raise RuntimeError(f"vspipe failed while rendering the {tag} preview" + (f" ({h})" if h else "") + " - see log")
-            fcmd = vsgen.build_preview_ffmpeg(ffmpeg, str(png), info["matrix"])
+            fcmd = vsgen.build_preview_ffmpeg(ffmpeg, str(png), info["matrix"],
+                                             vsgen.preview_size(info["width"], info["height"]))
             f = subprocess.Popen(fcmd, stdin=p.stdout, stderr=subprocess.PIPE, env=env, **NOWIN)
             job.procs.append(f)
             p.stdout.close()
@@ -621,6 +691,9 @@ def run_job(job: Job) -> None:
                 raise RuntimeError(f"preview {tag} failed" + (f" ({h})" if h else "") + " - see log")
             job.result[f"{tag}_size"] = f"{info['width']}x{info['height']}"
             job.result[f"{tag}_img"] = f"/api/jobs/{job.id}/file/{tag}.png"
+            ps = vsgen.preview_size(info["width"], info["height"])
+            if ps:                                   # capped for the browser: say so, so the UI can explain it
+                job.result[f"{tag}_preview_size"] = f"{ps[0]}x{ps[1]}"
             job.result["init_seconds"] = round(time.time() - started, 1)
         return
 
@@ -641,7 +714,10 @@ def run_job(job: Job) -> None:
     job.result["init_seconds"] = round(time.time() - started, 1)
     job.result["out_size"] = f"{info['width']}x{info['height']}"
     job.progress["total"] = info["frames"]
-    fcmd = vsgen.build_ffmpeg(job.cfg, ffmpeg, job.input, str(partial), info["matrix"])
+    live = jobdir / "live.jpg"
+    live.unlink(missing_ok=True)
+    fcmd = vsgen.build_ffmpeg(job.cfg, ffmpeg, job.input, str(partial), info["matrix"],
+                              live=str(live) if job.extra.get("live", True) else None)
     job.logline("$ " + " ".join(f'"{c}"' if " " in c else c for c in fcmd))
     f = subprocess.Popen(fcmd, stdin=p.stdout, stderr=subprocess.PIPE, env=env, **NOWIN)
     job.procs.append(f)
@@ -653,6 +729,7 @@ def run_job(job: Job) -> None:
     p.wait()
     t.join(2)
     ft.join(2)
+    live.unlink(missing_ok=True)
     if job.cancel.is_set():
         partial.unlink(missing_ok=True)
         return
@@ -704,6 +781,8 @@ def worker() -> None:
         job.status, job.started = "running", time.time()
         if job.kind in ("encode", "preview"):
             touch_models(job.cfg)
+        if job.kind != "index":
+            VINDEX.wait(job.input)     # the source filter is already reading the file through: running two would fight
         try:
             run_job(job)
             job.status = "cancelled" if job.cancel.is_set() else "done"
@@ -714,6 +793,8 @@ def worker() -> None:
         finally:
             kill_job_procs(job)
             job.finished = time.time()
+            if job.status == "done":
+                VINDEX.remember(job.input)      # its index is in the source filter's cache now: no second read-through
 
 
 threading.Thread(target=worker, daemon=True).start()
@@ -724,6 +805,260 @@ def enqueue(job: Job, front: bool = False) -> None:
     with QCOND:
         (QUEUE.appendleft if front else QUEUE.append)(job.id)
         QCOND.notify()
+
+
+# --------------------------------------------------------------------------------------
+# Video indexing: BestSource builds its index by decoding the file once, which on a 4K source can take minutes. It is
+# done here, in the background, the moment a file is typed / picked (and the UI polls it), so the first preview or
+# encode does not sit silently on it. Every job for the same file waits for the pass to finish.
+# --------------------------------------------------------------------------------------
+class Indexer:
+    def __init__(self):
+        self.lock = threading.Condition()
+        self.files: dict[str, dict] = {}     # resolved path -> state
+        self.queue: collections.deque[str] = collections.deque()
+        self.running: dict | None = None     # the state dict being indexed (so new requests can join it)
+        self.proc: subprocess.Popen | None = None
+        self.memo: dict[tuple, float] = {}    # (path, size, mtime) -> when its last pass finished
+        self.memo_lock = threading.Lock()
+        threading.Thread(target=self._worker, daemon=True).start()
+
+    @staticmethod
+    def _key(raw: str) -> str:
+        try:
+            return str(Path(raw).resolve())
+        except OSError:
+            return str(raw)
+
+    def remember(self, path: str) -> None:
+        """This file was indexed by a job that just ran (so its open is now instant)."""
+        try:
+            st = Path(path).stat()
+        except OSError:
+            return
+        with self.memo_lock:
+            self.memo[(self._key(path), st.st_size, st.st_mtime_ns)] = time.time()
+            while len(self.memo) > 500:
+                self.memo.pop(next(iter(self.memo)))
+
+    def state(self, raw: str, refresh: bool = False) -> dict:
+        """Alias for prime(): the UI asks for one pass per selected file."""
+        return self.prime(raw, refresh)
+
+    def _memo(self, path: str, refresh: bool) -> tuple[tuple, int, float] | None:
+        """(key, size, when) for a file whose pass finished recently - nothing is read through again inside 10 min."""
+        try:
+            st = Path(path).stat()
+            key, size = (path, st.st_size, st.st_mtime_ns), st.st_size
+        except OSError:
+            key, size = (path, 0, 0), 0
+        with self.memo_lock:
+            when = self.memo.get(key, 0)
+        return (key, size, when) if (not refresh and when and time.time() - when < 600) else None
+
+    def prime(self, raw: str, refresh: bool = False) -> dict:
+        """Queue an indexing pass for `raw` and return its snapshot. One pass per file: a file that was indexed before
+        is never read through again (only an explicit Retry / refresh does that, or the file changing)."""
+        path = self._key(raw)
+        with self.lock:
+            s = vindex.find(self.files, path)
+            if s and s["status"] in ("queued", "running", "done"):
+                if refresh and s["status"] == "queued":
+                    s["refresh"] = True       # index again once its current pass is over
+                return self._snap(s)
+            memo = self._memo(path, refresh)
+            if memo:                                      # it was read through earlier: the index is in the cache
+                self.files[path] = s = {"path": path, "name": Path(path).name, "status": "done", "percent": 100, "mb": None,
+                                        "message": "index already built", "cached": True, "seconds": 0.0, "size": memo[1],
+                                        "image": vsgen.is_image(path)}
+                return self._snap(s)
+            try:
+                size = Path(path).stat().st_size
+            except OSError:
+                size = 0
+            if self.running and self.running["path"] == path and self.running["status"] == "running":
+                return self._snap(self.running)          # one pass, two callers
+            self.files[path] = s = {"path": path, "name": Path(path).name, "status": "queued", "percent": None, "mb": None,
+                                    "message": "waiting to index", "cached": False, "seconds": 0.0, "size": size,
+                                    "image": vsgen.is_image(path), "refresh": bool(refresh), "started": None}
+            self.queue.append(path)
+            self.lock.notify_all()
+            return self._snap(s)
+
+    def _snap(self, s: dict) -> dict:
+        out = {k: s.get(k) for k in ("path", "name", "status", "percent", "mb", "message", "cached",
+                                     "seconds", "image", "size")}
+        if s.get("started") and s.get("status") in ("queued", "running"):
+            out["started"] = s["started"]           # so the UI can show how long the pass has been going
+        if s.get("status") == "queued":
+            line = [p for p in self.queue if p in self.files and self.files[p]["status"] == "queued"]
+            if s["path"] in line:
+                out["position"] = line.index(s["path"]) + 1
+        return out
+
+    def all(self) -> list[dict]:
+        with self.lock:
+            items = list(self.files.values())
+        return [self._snap(s) for s in items]
+
+    def wait(self, raw: str, timeout: float = 900.0) -> None:
+        """Block a job until the pass for `raw` (if any) is over. BestSource would just block on the index itself,
+        but waiting here keeps the job log honest and lets a cancelled job give up."""
+        path = self._key(raw)
+        deadline = time.time() + timeout
+        with self.lock:
+            while True:
+                s = vindex.find(self.files, path, case=True)
+                if not s or s.get("image") or s["status"] not in ("queued", "running"):
+                    return
+                left = deadline - time.time()
+                if left <= 0:
+                    return
+                self.lock.wait(min(left, 2.0))
+
+    def cancel(self, raw: str) -> bool:
+        path = self._key(raw)
+        with self.lock:
+            s = vindex.find(self.files, path, case=True)
+            if not s or s["status"] not in ("queued", "running"):
+                return False
+            s["status"], s["message"] = "cancelled", "stopped"
+            try:
+                self.queue.remove(path)
+            except ValueError:
+                pass
+            proc = self.proc if (self.running and self.running["path"] == path) else None
+            self.lock.notify_all()
+        if proc is not None:
+            self._kill(proc)
+        return True
+
+    def cancelall(self) -> None:
+        with self.lock:
+            paths = [s["path"] for s in self.files.values() if s["status"] in ("queued", "running")]
+        for p in paths:
+            self.cancel(p)
+
+    @staticmethod
+    def _kill(p: subprocess.Popen) -> None:
+        try:
+            if p.poll() is not None:
+                return
+            if IS_WIN:
+                subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True, **NOWIN)
+            else:
+                try:
+                    os.killpg(p.pid, signal.SIGKILL)
+                except Exception:
+                    p.kill()
+        except Exception:
+            pass
+
+    def _worker(self) -> None:
+        while True:
+            with self.lock:
+                while not self.queue:
+                    self.lock.wait()
+                path = self.queue.popleft()
+                s = self.files.get(path)
+                if not s or s["status"] != "queued":
+                    continue                # already cancelled / indexed elsewhere: its queue entry is gone with the popleft
+                s.update(status="running", started=time.time(), message="reading the file",
+                         percent=None, mb=None)
+                self.running = s
+            try:
+                self._run(path, s)
+            except Exception as e:      # noqa: BLE001  (the indexer must never die)
+                with self.lock:
+                    s.update(status="failed", message=str(e), seconds=round(time.time() - s["started"], 1))
+                    self.running = None
+                    self.lock.notify_all()
+
+    def _run(self, path: str, s: dict) -> None:
+        """Open the source once in vspipe. BestSource prints its indexing progress to stderr; nothing is written to
+        stdout (vspipe gets no output file, so it renders nothing)."""
+        settings = get_settings()
+        env = make_env(settings)
+        vspipe = which(settings["vspipe"], env)
+        if not vspipe:
+            raise RuntimeError("vspipe not found - check Settings")
+        if s.get("image") or not Path(path).is_file():
+            with self.lock:
+                s.update(status="failed", message="not a video file" if not Path(path).is_file() else "a still image needs no index",
+                         seconds=round(time.time() - s["started"], 1))
+                self.running = None
+                self.lock.notify_all()
+            return
+        script = DATA / "index" / f"{uuid.uuid4().hex[:8]}.vpy"
+        script.parent.mkdir(parents=True, exist_ok=True)
+        with self.lock:
+            refresh = bool(s.get("refresh"))
+        script.write_text(vsgen.build_index_script(path, "bestsource"), encoding="utf-8")
+        cmd = [vspipe, "-p", str(script), "-"]
+        consolelog.add("index", f"indexing {s['name']}")
+        p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=env, cwd=str(script.parent), **NOWIN)
+        self.proc = p
+        tail: list[str] = []
+        try:
+            buf = b""
+            while True:
+                chunk = p.stderr.read(256)
+                if not chunk:
+                    break
+                buf += chunk
+                lines = re.split(rb"[\r\n]", buf)
+                buf = lines.pop()
+                for raw in lines:
+                    line = raw.decode("utf-8", "replace").strip()
+                    if not line:
+                        continue
+                    ev = vindex.parse_progress(line)
+                    if ev and ev["kind"] == "complete":
+                        with self.lock:
+                            s["message"], s["percent"] = "indexing complete", 100
+                        continue
+                    if ev:
+                        with self.lock:
+                            if ev["kind"] == "progress":
+                                s["percent"] = ev["percent"]
+                                s["message"] = f"indexing… {ev['percent']}%"
+                            else:
+                                s["mb"] = ev["mb"]
+                                s["message"] = f"indexing… {ev['mb']} MB"
+                            s.setdefault("started", time.time())
+                        continue
+                    tail.append(line)
+                    del tail[:-40]
+                    consolelog.add("index", f"[{s['name']}] {line}")
+            rc = p.wait()
+        finally:
+            self.proc = None
+            tail_txt = re.sub(r"\x1b\[[0-9;]*m", "", "\n".join(tail)).strip()
+            script.unlink(missing_ok=True)
+        secs = round(time.time() - s["started"], 1)
+        with self.lock:
+            stopped = s["status"] != "running"
+            if stopped:
+                s.update(seconds=secs, message="stopped", percent=None)
+            elif rc == 0 and s.get("percent") in (None, 100):
+                s.update(status="done", percent=100, seconds=secs, message="index ready")
+            elif rc == 0:
+                s.update(status="done", seconds=secs, message=f"index ready ({s['percent']}% of the file was read)")
+            else:
+                h = exit_hint(rc)
+                s.update(status="failed", seconds=secs, message=f"indexing failed" + (f" - {h}" if h else "") + 
+                         (f": {tail_txt.splitlines()[-1]}" if tail_txt else ""))
+                consolelog.add("index", f"[{s['name']}] indexing failed" + (f" ({h})" if h else "") + (f" - {tail_txt}" if tail_txt else ""))
+            self.running = None
+            self.lock.notify_all()
+        if s["status"] == "done":              # every finished pass counts: the index now lives in the source filter's
+            self.remember(path)            # cache, so this file is never read through again (until it changes)
+        elif s["status"] == "cancelled" and refresh:      # a refresh pass was cancelled: it can be asked for again
+            with self.lock:
+                s["refresh"] = False
+
+
+VINDEX = Indexer()
 
 
 # --------------------------------------------------------------------------------------
@@ -764,6 +1099,7 @@ def api_settings():
     s["models_dirs"] = [d.strip() for d in (s["models_dirs"] if isinstance(s["models_dirs"], list)
                                             else str(s["models_dirs"]).splitlines()) if d.strip()]
     save_json(SETTINGS_FILE, s)
+    WARM.reset("settings changed")
     env = probe_env()
     return jsonify({"settings": s, "env": env, "models": scan_models()})
 
@@ -835,6 +1171,43 @@ def api_vinfo():
         return jsonify(video_info(request.args.get("path", "")))
     except VInfoError as e:
         return jsonify({"error": str(e)}), e.code
+
+
+# ---- video indexing: status for the input tab, and a way to ask for / stop a pass -----------------------------------
+@app.get("/api/vindex")
+def api_vindex():
+    """Every index pass the UI knows about. The input tab polls this while a file is being read through."""
+    return jsonify({"files": VINDEX.all()})
+
+
+@app.post("/api/vindex")
+def api_vindex_start():
+    """Start indexing the current input (a file picker change). refresh=true reads the file through again."""
+    d = request.get_json(silent=True) or {}
+    raw = str(d.get("path") or "").strip().strip('"')
+    p = _video_path(raw)
+    if not p:
+        return jsonify({"error": "File not found"}), 404
+    if vsgen.is_image(str(p)):
+        return jsonify({"file": {"path": str(p), "name": p.name, "status": "done", "percent": 100,
+                                 "message": "a still image needs no index", "image": True, "cached": True,
+                                 "seconds": 0.0, "size": p.stat().st_size, "mb": None}})
+    return jsonify({"file": VINDEX.prime(str(p), refresh=bool(d.get("refresh")))})
+
+
+@app.post("/api/vindex/cancel")
+def api_vindex_cancel():
+    d = request.get_json(silent=True) or {}
+    return jsonify({"cancelled": VINDEX.cancel(str(d.get("path") or ""))})
+
+
+@app.post("/api/vindex/clear")
+def api_vindex_clear():
+    """Forget finished/failed passes (keeps the list in the UI from growing forever)."""
+    with VINDEX.lock:
+        for k in [k for k, s in VINDEX.files.items() if s["status"] in ("done", "failed", "cancelled")]:
+            VINDEX.files.pop(k, None)
+    return jsonify({"ok": True})
 
 
 @app.get("/api/thumb")
@@ -1195,7 +1568,8 @@ def api_jobs_create():
     targets = inputs if kind == "encode" else inputs[:1]
     for inp in targets:
         j = Job(kind, cfg, inp, frames=int(d.get("frames", 120)), frame=int(d.get("frame", 0)),
-              count=1 if vsgen.is_image(inp) else max(1, min(int(d.get("count", 1) or 1), 480)), stages=bool(d.get("stages")))
+              count=1 if vsgen.is_image(inp) or d.get("src_only") else max(1, min(int(d.get("count", 1) or 1), 480)),
+              stages=bool(d.get("stages")), src_only=bool(d.get("src_only")), live=bool(d.get("live", True)))
         enqueue(j, front=(kind != "encode"))
         created.append(j.id)
     return jsonify({"ids": created})
@@ -1256,7 +1630,45 @@ def api_clear():
 def api_job_file(jid, name):
     if jid not in JOBS or not re.fullmatch(r"[\w.-]+", name):
         abort(404)
+    dl = re.sub(r"[^\w.\-]+", "_", request.args.get("dl", ""))[:120]      # ?dl=<file name>: save it under that name
+    if dl:
+        return send_from_directory(JOBS_DIR / jid, name, max_age=0, as_attachment=True, download_name=dl)
     return send_from_directory(JOBS_DIR / jid, name, max_age=0)
+
+
+@app.get("/api/warm")
+def api_warm():
+    return jsonify({**WARM.status(), "minutes": get_settings().get("warm_minutes")})
+
+
+@app.post("/api/warm/stop")
+def api_warm_stop():
+    WARM.reset("unloaded from Settings")
+    return jsonify(WARM.status())
+
+
+_LIVE_LAST: dict[str, bytes] = {}
+
+
+@app.get("/api/jobs/<jid>/live")
+def api_job_live(jid):
+    """The newest frame of a running job (a small JPEG that ffmpeg overwrites in place). ffmpeg may be half-way through
+    writing it, so a file that does not end like a JPEG is replaced by the last complete one."""
+    if jid not in JOBS:
+        abort(404)
+    try:
+        data = (JOBS_DIR / jid / "live.jpg").read_bytes()
+    except OSError:
+        data = b""
+    if len(data) > 200 and data.startswith(b"\xff\xd8") and data.rstrip(b"\x00").endswith(b"\xff\xd9"):
+        _LIVE_LAST[jid] = data
+    else:
+        data = _LIVE_LAST.get(jid, b"")
+    if not data:
+        return ("", 204)
+    if JOBS[jid].status not in ("running", "queued"):
+        _LIVE_LAST.pop(jid, None)
+    return Response(data, mimetype="image/jpeg", headers={"Cache-Control": "no-store"})
 
 
 # ---- queue: pause + reorder ---------------------------------------------------------------------------------------
@@ -1499,6 +1911,8 @@ def busy_summary() -> list[str]:
 
 def shutdown_all() -> None:
     """Cancel every job and kill the processes behind them (vspipe, ffmpeg, the installer, the converter)."""
+    WARM.stop()
+    VINDEX.cancelall()               # an indexing pass is a vspipe too: it must not outlive the window
     for j in list(JOBS.values()):
         if j.status in ("queued", "running"):
             j.cancel.set()

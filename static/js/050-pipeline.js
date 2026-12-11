@@ -31,6 +31,26 @@ function roleOf(i) {
 }
 const ROLE_TXT = { pre: "pre · source", mid: "between models", post: "post · output", model: "model" };
 function titleOfFilter(it) { const spec = S.filters[it.id]; return (it.id === "custom" && ((it.params || {}).name || "").trim()) || spec.name; }
+// Group the add-menu by what a filter is for. Derived from the id, so adding a filter never needs a second edit.
+const FILTER_GROUPS = [
+  [/^(trim|crop|autocrop|resize|resizefit)$/, "Source"],
+  [/^(selur_gradfun3|selur_autodeblock|selur_deblockqed)$/, "Deband / deblock"],
+  [/^(knlm|bm3d|bm3dvk2|mvdegrain|selur_mclean|selur_ezdenoise|selur_bm3d|selur_td2|temporalfix_model|temporalfix_classic)$/, "Denoise"],
+  [/^(selur_(lsfmod|finesharp|detailsharpen|unsharp|awarp|psharpen|msharpen|hysteria|gaussblur|msmooth))$/, "Sharpen"],
+  [/^(selur_(linedarken|toon|protoon))$/, "Animation / lines"],
+  [/^(selur_(daa|daamod|ediaa|maa|nnedi3aa|aaf|santiag))$/, "Anti-alias"],
+  [/^(selur_(despot|removespots|descratch|destripe|deflicker|removedirt|removedirtmc|dustdenoise|hqdering|mdering|finedehalo|dehaloalpha))$/, "Dirt / artifacts"],
+  [/^(selur_(derainbow|chubbyrain|lutdecrawl|rainbowsmooth|fixchromableeding|autochromafix|chromashift)|fixchromableeding|chromashift|chromasnap|bifrost)$/, "Chroma"],
+  [/^(selur_(smoothlevels|autowhite|autogain|rgbadjust|tweak|limitfilter)|colorgrade|colorselect|dotkill)$/, "Colour"],
+  [/^selur_grainfactory$/, "Grain"],
+  [/^(texture_transfer|detailblend|custom)$/, "Combine"],
+  [/^selur_/, "Other (Selur)"],
+];
+function filterGroup(f) {
+  const id = String(typeof f === "string" ? f : (f && f.id) || "");
+  for (const [re, name] of FILTER_GROUPS) if (re.test(id)) return name;
+  return "Filters";
+}
 function selectNode(u, tab = true) {
   selUid = u; const n = selNode();
   if (n && n.type === "model") { cfg.model = n; refreshModelPanel(); }
@@ -116,12 +136,20 @@ function addNode(at, kind, id) {
 function openAddMenu(at, anchor) {
   const m = $("#addMenu"), q = $("#addQ"), list = $("#addList");
   const items = [{ kind: "model", label: "Upscale model", sub: "another ONNX model", cls: "modelit" },
-    ...Object.entries(S.filters).sort((a, b) => a[1].name.localeCompare(b[1].name)).map(([id, f]) => ({ kind: "filter", id, label: f.name + (f.custom ? " (custom)" : ""), sub: filterWarn(f) ? "not installed" : "" }))];
+    ...Object.entries(S.filters).sort((a, b) => a[1].name.localeCompare(b[1].name)).map(([id, f]) => ({ kind: "filter", id, label: f.name + (f.custom ? " (custom)" : ""), sub: filterWarn(f) ? "not installed" : "", grp: filterGroup(id) }))];
   let shown = [], hl = 0;
   const draw = () => {
     const t = q.value.trim().toLowerCase();
-    shown = items.filter(x => !t || x.label.toLowerCase().includes(t) || (x.id || "").includes(t)); hl = Math.min(hl, Math.max(0, shown.length - 1));
-    list.replaceChildren(...shown.map((x, k) => el("div", { class: "it " + (x.cls || "") + (k === hl ? " hl" : ""), onclick: () => pick(x) }, x.label, el("small", {}, x.sub))));
+    shown = items.filter(x => !t || x.label.toLowerCase().includes(t) || (x.id || "").includes(t) || (x.grp || "").toLowerCase().includes(t))
+      .sort((x, y) => (x.grp || "") === (y.grp || "") ? 0 : (x.grp || "") < (y.grp || "") ? -1 : 1); hl = Math.min(hl, Math.max(0, shown.length - 1));
+    const rows = [];
+    shown.forEach((x, k) => {
+      const head = x.grp && (k === 0 || shown[k - 1].grp !== x.grp);
+      if (head) rows.push(el("div", { class: "grph" }, x.grp));
+      rows.push(el("div", { class: "it " + (x.cls || "") + (k === hl ? " hl" : ""), onclick: () => pick(x) },
+        el("span", { class: "lbl" }, x.label), x.sub ? el("small", {}, x.sub) : null));
+    });
+    list.replaceChildren(...rows);
   };
   const pick = x => { close(); addNode(at, x.kind, x.id); };
   const close = () => { m.classList.remove("on"); document.removeEventListener("pointerdown", away, true); q.onkeydown = null; };

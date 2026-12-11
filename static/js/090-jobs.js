@@ -3,7 +3,7 @@ function inputsList() { const v = $("#inputs").value.trim().replace(/^"|"$/g, ""
 async function submit(kind, extra = {}, mutate = null) {
   const inputs = inputsList();
   const c = cleanCfg(); if (mutate) mutate(c);
-  try { return (await api("/api/jobs", { method: "POST", body: { kind, config: c, inputs, ...extra } })).ids; }
+  try { return (await api("/api/jobs", { method: "POST", body: { kind, config: c, inputs, live: liveEnabled(), ...extra } })).ids; }
   catch (e) { toast(e.message, "bad"); return null; }
 }
 async function poll() {
@@ -92,6 +92,7 @@ function renderJobs() {
         j.output && j.status === "done" ? el("div", { class: "qmeta", style: "white-space:normal;word-break:break-all", title: j.output }, j.output) : null,
         el("div", { class: "qacts" },
           el("button", { class: "small", onclick: e => { e.stopPropagation(); selJob = j.id; dockOpen("log"); poll_now(); } }, "Log"),
+          j.status === "running" && j.live ? el("button", { class: "small" + (LIVE.hidden.has(j.id) ? "" : " primary"), title: "Show or hide the frames as they are rendered (shown automatically)", onclick: e => { e.stopPropagation(); liveToggle(j.id); } }, "Live") : null,
           j.status === "running" ? el("button", { class: "small", title: j.paused ? "Resume this job" : "Suspend this job's processes (frees the GPU/CPU; resume any time)", onclick: e => { e.stopPropagation(); jobPause(j); } }, j.paused ? "Resume" : "Pause") : null,
           j.status === "queued" ? [mv("⤒", "Move to the front", "top", qi === 0), mv("↑", "Move up", "up", qi === 0), mv("↓", "Move down", "down", qi === queued.length - 1), mv("⤓", "Move to the back", "bottom", qi === queued.length - 1)] : null,
           live ? el("button", { class: "small danger", onclick: e => { e.stopPropagation(); api("/api/jobs/" + j.id + "/cancel", { method: "POST" }).then(poll_now); } }, "Cancel") : null)));

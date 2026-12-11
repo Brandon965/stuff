@@ -1,13 +1,14 @@
 /* ------------------------------------------------------------------ .pth -> .onnx conversion */
 let cvTimer = 0;
+let cvStatusLib = false;     // conversion status is shown in the Model library, not in the inspector
 function cvShow(r) {
   const st = $("#cvStatus"), lg = $("#cvLog"), busy = r.state === "running" || r.state === "cancelling";
   $("#modelConvert").disabled = busy; $("#cvCancel").style.display = busy ? "" : "none";
-  const idle = r.state === "idle";
+  const idle = r.state === "idle" || (cvStatusLib && !busy);   // a finished conversion is a toast, not a line to keep
   st.style.display = idle ? "none" : ""; lg.style.display = idle || !(r.log || []).length ? "none" : "";
   st.className = "note" + (r.state === "failed" ? " warn" : "");
   st.textContent = busy ? `Converting ${r.name} … (the first run can take a minute while PyTorch loads)` :
-    r.state === "done" ? `Converted ${r.name}: ${r.result.arch}, ${r.result.scale}x, ${r.result.size_mb} MB. Selected below.` :
+    r.state === "done" ? `Converted ${r.name}: ${r.result.arch}, ${r.result.scale}x, ${r.result.size_mb} MB. Added to the list.` :
     r.state === "failed" ? `Conversion failed: ${r.error}` : "";
   lg.textContent = (r.log || []).join("\n"); lg.scrollTop = lg.scrollHeight;
 }
@@ -23,7 +24,7 @@ async function cvPoll(init) {
     const base = r.result.path.split(/[\\/]/).pop().toLowerCase();
     const m = S.models.find(x => x.path.toLowerCase().endsWith(base));
     if (m) cfg.model.path = m.path;
-    renderModels(); changed();
+    renderModels(); changed(); libRender();               // the Model library (Models) lists the new file
     toast(`Converted ${r.name} to ONNX (${r.result.arch}, ${r.result.scale}x).`);
   } else if (r.state === "failed" && !cvPoll.seen?.has("f" + r.name + r.error)) {
     (cvPoll.seen ??= new Set()).add("f" + r.name + r.error);
