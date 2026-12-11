@@ -490,6 +490,167 @@ FILTERS["chromasnap"] = {
              "        clip = core.std.Expr(_gf_out[0 if $show == 'U' else 1], 'x 0.5 +')"),
 }
 
+COLORRESTORE_HELPER = '''\\
+def _cr_align(ref, n_out, fps_out, offset, bytime):
+    """The reference clip with exactly n_out frames, frame n of it belonging to frame n of the clip (offset frames later;
+    by time when the frame rates differ). A still image is repeated."""
+    n_ref = ref.num_frames
+    if n_ref == 1:
+        return core.std.Loop(ref, n_out)
+    ratio = 1.0
+    if bytime and ref.fps_num and ref.fps_den and fps_out[0] and fps_out[1]:
+        ratio = (ref.fps_num / float(ref.fps_den)) / (fps_out[0] / float(fps_out[1]))
+    if n_ref == n_out and offset == 0 and abs(ratio - 1.0) < 1e-6:
+        return ref
+    last = n_ref - 1
+    return core.std.FrameEval(core.std.BlankClip(ref, length=n_out),
+                              lambda n: ref[min(max(int(round(n * ratio)) + offset, 0), last)])
+
+def _cr_stat_clips(plane):
+    f = core.std.Expr(plane, "x 65535 /", format=vs.GRAYS)
+    return core.std.PlaneStats(f), core.std.PlaneStats(core.std.Expr(f, "x x *"))
+
+def _cr_match_plane(c, r, strength):
+    """Per frame: move the mean and the spread of plane c towards those of plane r (strength 0..1)."""
+    c1, c2 = _cr_stat_clips(c)
+    r1, r2 = _cr_stat_clips(r)
+    def fn(n, f):
+        ac, bc = f[0].props["PlaneStatsAverage"], f[1].props["PlaneStatsAverage"]
+        ar, br = f[2].props["PlaneStatsAverage"], f[3].props["PlaneStatsAverage"]
+        sc = max(bc - ac * ac, 1e-8) ** 0.5
+        sr = max(br - ar * ar, 1e-8) ** 0.5
+        g = 1.0 + (min(max(sr / sc, 0.25), 4.0) - 1.0) * strength
+        d = (ar - ac) * strength
+        return core.std.Expr(c, "x 65535 / %r - %r * %r + %r + 65535 *" % (ac, g, ac, d))
+    return core.std.FrameEval(c, fn, prop_src=[c1, c2, r1, r2])
+
+def _color_restore(clip, ref_path, mode="chroma", strength=1.0, smooth=0, offset=0, bytime=True,
+                   crop=(0, 0, 0, 0), kernel="Spline36", matchluma=False):
+    """Bring the colours of `clip` back with an older copy of the same video as the reference. The reference is opened
+    separately, cropped, scaled to the clip's size and lined up frame by frame; its colour matrix is converted to the clip's.
+      chroma: the colour planes (U, V) of the reference replace those of the clip (the picture stays the clip's own);
+      match:  the clip's colour (and optionally brightness) balance is moved towards the reference, frame by frame."""
+    import os as _os
+    if not _os.path.isfile(ref_path):
+        raise RuntimeError("Colour restore: reference file not found: " + str(ref_path))
+    f = clip.format
+    if f.color_family == vs.GRAY:
+        return clip
+    if f.color_family == vs.RGB:
+        b = core.resize.Spline36(clip, format=vs.YUV444P16, matrix_s=_MX)
+    else:
+        b = core.resize.Spline36(clip, format=vs.YUV444P16, matrix_s=_MX, matrix_in_s=_MX)
+    ref = _load(ref_path, _SRC_PREFER)
+    cl, ct, cr_, cb = [int(v) for v in crop]
+    kw = dict(width=b.width, height=b.height, format=vs.YUV444P16, matrix_s=_MX)
+    if ref.format.color_family != vs.RGB:
+        kw["matrix_in_s"] = _matrix(ref, "auto")
+    if cl or ct or cr_ or cb:
+        kw.update(src_left=cl, src_top=ct, src_width=ref.width - cl - cr_, src_height=ref.height - ct - cb)
+    rb = getattr(core.resize, kernel)(ref, **kw)
+    rb = _cr_align(rb, b.num_frames, (b.fps_num, b.fps_den), int(offset), bool(bytime))
+    if mode == "chroma":
+        if smooth > 0:
+            rb = core.std.BoxBlur(rb, planes=[1, 2], hradius=int(smooth), vradius=int(smooth))
+        out = core.std.Merge(b, core.std.ShufflePlanes([b, rb, rb], [0, 1, 2], vs.YUV), weight=[0, strength, strength])
+    else:
+        planes = [core.std.ShufflePlanes(b, i, vs.GRAY) for i in range(3)]
+        refp = [core.std.ShufflePlanes(rb, i, vs.GRAY) for i in range(3)]
+        new = [planes[0] if not matchluma else _cr_match_plane(planes[0], refp[0], strength),
+               _cr_match_plane(planes[1], refp[1], strength), _cr_match_plane(planes[2], refp[2], strength)]
+        out = core.std.ShufflePlanes(new, [0, 0, 0], vs.YUV)
+    out = core.std.CopyFrameProps(out, b)
+    if f.color_family == vs.RGB:
+        return core.resize.Spline36(out, format=f.id, matrix_in_s=_MX, dither_type="error_diffusion")
+    return core.resize.Spline36(out, format=f.id, matrix_s=_MX, matrix_in_s=_MX, dither_type="error_diffusion")
+'''
+
+FILTERS["colorrestore"] = {
+    "name": "Colour restore from a reference (old source)",
+    "desc": "Restores faded, shifted or damaged colour by using an older copy of the same video as the colour reference. "
+            "The reference is opened separately, cropped if you say so, scaled to the current size, converted to the "
+            "current colour matrix and lined up frame by frame (by time when the frame rates differ; use 'Frame offset' "
+            "if it starts later or earlier). It must show the same shots in the same order, but need not be sharp or "
+            "perfectly aligned. 'Chroma from reference' takes the colour planes from the reference and keeps your own "
+            "picture (best when the colour of your clip is damaged: rainbows, bleeding, washed out). 'Match colours to "
+            "reference' only moves the colour balance of each frame towards the reference (best for a colour cast or "
+            "fade; it cannot fix colours that are in the wrong place). A single image works as a reference too. Use it "
+            "as a PRE filter. Nothing to install.",
+    "params": [
+        {"key": "ref", "label": "Reference video / image (the old source)", "type": "file", "default": ""},
+        {"key": "mode", "label": "Method", "type": "select", "default": "Chroma from reference",
+         "options": ["Chroma from reference", "Match colours to reference"]},
+        {"key": "strength", "label": "Strength (0 = unchanged, 1 = fully like the reference)", "type": "float", "default": 1.0, "min": 0, "max": 1, "step": 0.05},
+        {"key": "smooth", "label": "Soften the reference colour (pixels; hides misalignment)", "type": "int", "default": 2, "min": 0, "max": 32},
+        {"key": "matchluma", "label": "Also match brightness / contrast", "type": "bool", "default": False},
+        {"key": "offset", "label": "Frame offset (reference frame = frame + offset)", "type": "int", "default": 0, "min": -100000, "max": 100000},
+        {"key": "bytime", "label": "Line up by time (when the frame rates differ)", "type": "bool", "default": True},
+        {"key": "cl", "label": "Crop the reference: left (pixels)", "type": "int", "default": 0, "min": 0, "max": 4000},
+        {"key": "ct", "label": "Crop the reference: top", "type": "int", "default": 0, "min": 0, "max": 4000},
+        {"key": "cr", "label": "Crop the reference: right", "type": "int", "default": 0, "min": 0, "max": 4000},
+        {"key": "cb", "label": "Crop the reference: bottom", "type": "int", "default": 0, "min": 0, "max": 4000},
+        {"key": "kernel", "label": "Scaling of the reference", "type": "select", "default": "Spline36",
+         "options": ["Spline36", "Bicubic", "Bilinear", "Lanczos"]},
+    ],
+    "code": COLORRESTORE_HELPER + ("clip = _color_restore(clip, $ref, mode={'Chroma from reference': 'chroma', 'Match colours to reference': 'match'}[$mode], "
+                                   "strength=$strength, smooth=$smooth, offset=$offset, bytime=$bytime, crop=($cl, $ct, $cr, $cb), "
+                                   "kernel=$kernel, matchluma=$matchluma)"),
+}
+
+FILTERS["grainsynth"] = {
+    "name": "Film grain (Grain Synth, fitted models)",
+    "desc": "Adds film grain that was fitted to real footage: grain strength follows the brightness of the picture, the grain "
+            "has the measured size and clumping, and the colour channels carry their own grain. Port of the VapourKit "
+            "'Grain Synth' filter in plain numpy, so it needs NO torch and NO Nvidia GPU (about 0.5 s per 1080p frame on "
+            "one CPU core). 'mega_v1' = stronger, harsher grain, 'real_v5' = softer. The grain size is in pixels and the "
+            "models were fitted at 1440x1080, so use it as a POST filter, after the upscale. Output 4:4:4 keeps the colour "
+            "grain (4:2:0 throws most of it away). The grain is seeded by frame number, so previews and re-renders match. "
+            "Your own models: put a .npz or a Grain Synth .pth into the 'models/grain' folder, or pick the file below. "
+            "Bundled (vsfuncs/vsgrainsynth.py), nothing to install.",
+    "params": [
+        {"key": "model", "label": "Model", "type": "select", "default": "mega_v1", "options": ["mega_v1", "real_v5"]},
+        {"key": "custom", "label": "Own model file (.npz / .pth, optional; replaces the choice above)", "type": "file", "default": ""},
+        {"key": "strength", "label": "Strength (1 = as fitted)", "type": "float", "default": 1.0, "min": 0, "max": 4, "step": 0.05},
+        {"key": "seed", "label": "Seed", "type": "int", "default": 0, "min": 0, "max": 1000000},
+        {"key": "fmt", "label": "Output format", "type": "select", "default": "YUV444P16",
+         "options": ["YUV444P16", "YUV444P10", "Same as the input"]},
+    ],
+    "code": ("import vsgrainsynth\n"
+             "clip = vsgrainsynth.grain(clip, model=($custom or $model), strength=$strength, seed=$seed, matrix_s=_MX, "
+             "output_format={'YUV444P16': vs.YUV444P16, 'YUV444P10': vs.YUV444P10, 'Same as the input': None}[$fmt])"),
+}
+
+FILTERS["cinegrain"] = {
+    "name": "Film grain (cinegrain2: 35mm / 16mm)",
+    "desc": "Realistic film grain, a VapourSynth port of the mpv shader cinegrain2 (mr-berndt): white noise, a Gaussian blur that "
+            "sets the grain size, applied multiplicatively like film density, with a five-zone equalizer that shapes how strong "
+            "the grain is from black to white and independent red / green / blue grain (red coarser, blue finer). Presets: "
+            "the film-stock levels 35mm, 35mm heavy, 16mm, 16mm heavy and 8mm (amplitude 1.0, grain size 0.37 / 0.72 / 1.16 / 1.68 / 2.66, "
+            "shadows +0.65, highs -0.65, white -2), plus the official '35mm high' and '16mm low' presets; 'Custom' shows every control. The grain size scales with the "
+            "picture height (calibrated for 2160p), so it looks the same at 1080p and 4K. Use it as a POST filter. Seeded by "
+            "frame number, so previews and renders match. Plain numpy, nothing to install, about 0.2 s per 1080p frame. "
+            "(Softening radius is approximated with a Gaussian instead of the shader's ring sampling.)",
+    "params": [
+        {"key": "preset", "label": "Preset", "type": "select", "default": "16mm", "options": ["35mm", "35mm heavy", "16mm", "16mm heavy", "8mm", "16mm low", "35mm high", "16mm standard", "35mm standard", "Custom"]},
+        {"key": "level", "label": "Grain amplitude", "type": "float", "default": 0.106, "min": 0, "max": 5, "step": 0.005},
+        {"key": "g1", "label": "Equalizer: Black (luma 0.00; -1 = no grain, 0 = flat, +3 = 4x)", "type": "float", "default": 0.0, "min": -3, "max": 3, "step": 0.01},
+        {"key": "g2", "label": "Equalizer: Shadow (0.13)", "type": "float", "default": -0.01, "min": -3, "max": 3, "step": 0.01},
+        {"key": "g3", "label": "Equalizer: Mid (0.30)", "type": "float", "default": -0.12, "min": -3, "max": 3, "step": 0.01},
+        {"key": "g4", "label": "Equalizer: High (0.60)", "type": "float", "default": -0.82, "min": -3, "max": 3, "step": 0.01},
+        {"key": "g5", "label": "Equalizer: White (1.00)", "type": "float", "default": -1.0, "min": -3, "max": 3, "step": 0.01},
+        {"key": "size", "label": "Grain size (blur sigma; 0 = fine 35mm noise, about 2.5 = heavy 8mm clumps)", "type": "float", "default": 1.5, "min": 0, "max": 3, "step": 0.05},
+        {"key": "chroma", "label": "Colour grain (0 = grey grain, 1 = full colour)", "type": "float", "default": 0.05, "min": 0, "max": 1, "step": 0.01},
+        {"key": "softblur", "label": "Soften the grain (pixels, 0 = off)", "type": "float", "default": 0.0, "min": 0, "max": 10, "step": 0.25},
+        {"key": "seed", "label": "Seed", "type": "int", "default": 0, "min": 0, "max": 1000000},
+        {"key": "fmt", "label": "Output format", "type": "select", "default": "Same as the input",
+         "options": ["Same as the input", "YUV444P16", "YUV444P10"]},
+    ],
+    "code": ("import vscinegrain\n"
+             "clip = vscinegrain.grain(clip, preset=$preset, level=$level, gains=($g1, $g2, $g3, $g4, $g5), size=$size, "
+             "chroma=$chroma, softblur=$softblur, seed=$seed, matrix_s=_MX, "
+             "output_format={'YUV444P16': vs.YUV444P16, 'YUV444P10': vs.YUV444P10, 'Same as the input': None}[$fmt])"),
+}
+
 FILTERS["colorgrade"] = {'name': 'Colour: grade (levels, contrast, saturation, hue)', 'desc': "Whole-picture colour correction in 32-bit float using built-in VapourSynth functions only (nothing to install). Order: input levels -> gamma -> output levels -> contrast -> brightness for the picture, and hue / saturation / warm-cool / green-magenta on the colour. Works on RGB or YUV and returns the clip in its original format. Put it AFTER the model to grade the upscaled picture, or before it to fix a bad source first. To change only one colour (e.g. make green greener but leave dark green alone) use 'Colour: selective'.", 'params': [{'key': 'brightness', 'label': 'Brightness (%, added)', 'type': 'float', 'default': 0.0, 'min': -50, 'max': 50, 'step': 0.5}, {'key': 'contrast', 'label': 'Contrast (1 = unchanged, pivots around mid grey)', 'type': 'float', 'default': 1.0, 'min': 0, 'max': 3, 'step': 0.02}, {'key': 'gamma', 'label': 'Gamma (above 1 = brighter midtones)', 'type': 'float', 'default': 1.0, 'min': 0.1, 'max': 4, 'step': 0.02}, {'key': 'saturation', 'label': 'Saturation (1 = unchanged, 0 = black & white)', 'type': 'float', 'default': 1.0, 'min': 0, 'max': 3, 'step': 0.02}, {'key': 'hue', 'label': 'Hue rotation (degrees)', 'type': 'float', 'default': 0.0, 'min': -180, 'max': 180, 'step': 1}, {'key': 'temp', 'label': 'Temperature (negative = cooler/blue, positive = warmer/orange)', 'type': 'float', 'default': 0.0, 'min': -100, 'max': 100, 'step': 1}, {'key': 'tint', 'label': 'Tint (negative = green, positive = magenta)', 'type': 'float', 'default': 0.0, 'min': -100, 'max': 100, 'step': 1}, {'key': 'in_lo', 'label': 'Input black (%)', 'type': 'float', 'default': 0.0, 'min': 0, 'max': 99, 'step': 0.5}, {'key': 'in_hi', 'label': 'Input white (%)', 'type': 'float', 'default': 100.0, 'min': 1, 'max': 100, 'step': 0.5}, {'key': 'out_lo', 'label': 'Output black (%)', 'type': 'float', 'default': 0.0, 'min': 0, 'max': 99, 'step': 0.5}, {'key': 'out_hi', 'label': 'Output white (%)', 'type': 'float', 'default': 100.0, 'min': 1, 'max': 100, 'step': 0.5}], 'code': '_cg_f = clip.format\n_cg_ok = _cg_f.color_family in (vs.RGB, vs.YUV) and _cg_f.num_planes == 3\nif _cg_ok:\n    _cg_rgb = _cg_f.color_family == vs.RGB\n    if _cg_rgb:\n        _cg_c = core.resize.Spline36(clip, format=vs.YUV444PS, matrix_s=_MX)\n    else:\n        _cg_c = core.resize.Spline36(clip, format=vs.YUV444PS, matrix_s=_MX, matrix_in_s=_MX)\n    _cg_p = [core.std.ShufflePlanes(_cg_c, i, vs.GRAY) for i in range(3)]\n    import math as _m\n    _cg_il, _cg_ih = $in_lo / 100.0, max($in_hi / 100.0, $in_lo / 100.0 + 0.001)\n    _cg_ol, _cg_oh = $out_lo / 100.0, max($out_hi / 100.0, $out_lo / 100.0 + 0.001)\n    _cg_a = _m.radians($hue)\n    _cg_cs, _cg_sn = _m.cos(_cg_a) * $saturation, _m.sin(_cg_a) * $saturation\n    _cg_ty = (-$temp + $tint) * 0.0006\n    _cg_tz = ($temp + $tint) * 0.0006\n    _cg_ey = ("x %r - %r * 0 max 1 min %r pow %r * %r + 0.5 - %r * 0.5 + %r + 0 max 1 min"\n              % (_cg_il, 1.0 / (_cg_ih - _cg_il), 1.0 / $gamma, _cg_oh - _cg_ol, _cg_ol, $contrast, $brightness / 100.0))\n    _cg_eu = "y %r * z %r * - %r +" % (_cg_cs, _cg_sn, _cg_ty)\n    _cg_ev = "y %r * z %r * + %r +" % (_cg_sn, _cg_cs, _cg_tz)\n    _cg_o = [core.std.Expr(_cg_p, e) for e in (_cg_ey, _cg_eu, _cg_ev)]\n    _cg_o = core.std.CopyFrameProps(core.std.ShufflePlanes(_cg_o, [0, 0, 0], vs.YUV), _cg_c)\n    if _cg_rgb:\n        clip = core.resize.Spline36(_cg_o, format=_cg_f.id, matrix_in_s=_MX, dither_type=\'error_diffusion\')\n    else:\n        clip = core.resize.Spline36(_cg_o, format=_cg_f.id, matrix_s=_MX, matrix_in_s=_MX, dither_type=\'error_diffusion\')\n'}
 
 FILTERS["colorselect"] = {'name': 'Colour: selective (change one colour, leave the rest)', 'desc': "Secondary colour correction: picks pixels by hue, then limits them by colourfulness and brightness, and only those pixels get the changes. Example, greener greens but dark greens untouched: Target = Green, Brightness min = 40 (%), Saturation gain = 1.4. The selection is smooth-edged (Softness) and can be blurred (Feather). Turn on 'Show mask' to see what is selected: white = fully changed, black = untouched. Add several of these to the pipeline for several colours. Built-in VapourSynth functions only; runs in 32-bit float, any RGB/YUV format.", 'params': [{'key': 'target', 'label': 'Target colour', 'type': 'select', 'default': 'Green', 'options': ['Red', 'Orange', 'Skin tones', 'Yellow', 'Green', 'Cyan', 'Blue', 'Purple', 'Magenta', 'Custom hue']}, {'key': 'hue_c', 'label': 'Custom hue (0 red, 60 yellow, 120 green, 180 cyan, 240 blue, 300 magenta)', 'type': 'float', 'default': 120.0, 'min': 0, 'max': 360, 'step': 1}, {'key': 'width', 'label': 'Hue range (+/- degrees around the target)', 'type': 'float', 'default': 30.0, 'min': 1, 'max': 180, 'step': 1}, {'key': 'hsoft', 'label': 'Hue softness (degrees of fade-out outside the range)', 'type': 'float', 'default': 20.0, 'min': 0, 'max': 90, 'step': 1}, {'key': 'sat_lo', 'label': 'Colourfulness min (%; raise to skip washed-out colours)', 'type': 'float', 'default': 0.0, 'min': 0, 'max': 100, 'step': 1}, {'key': 'sat_hi', 'label': 'Colourfulness max (%)', 'type': 'float', 'default': 100.0, 'min': 0, 'max': 100, 'step': 1}, {'key': 'luma_lo', 'label': 'Brightness min (%; raise to leave dark areas alone)', 'type': 'float', 'default': 0.0, 'min': 0, 'max': 100, 'step': 1}, {'key': 'luma_hi', 'label': 'Brightness max (%; lower to leave highlights alone)', 'type': 'float', 'default': 100.0, 'min': 0, 'max': 100, 'step': 1}, {'key': 'soft', 'label': 'Softness of the colourfulness / brightness limits (%)', 'type': 'float', 'default': 10.0, 'min': 0.5, 'max': 50, 'step': 0.5}, {'key': 'feather', 'label': 'Feather (blur the selection, pixels; 0 = off)', 'type': 'int', 'default': 0, 'min': 0, 'max': 64}, {'key': 'hue_shift', 'label': 'Hue shift (degrees)', 'type': 'float', 'default': 0.0, 'min': -180, 'max': 180, 'step': 1}, {'key': 'sat_gain', 'label': 'Saturation gain (1 = unchanged)', 'type': 'float', 'default': 1.3, 'min': 0, 'max': 4, 'step': 0.05}, {'key': 'bright', 'label': 'Brightness change (%, added)', 'type': 'float', 'default': 0.0, 'min': -50, 'max': 50, 'step': 0.5}, {'key': 'gain', 'label': 'Brightness gain (1 = unchanged)', 'type': 'float', 'default': 1.0, 'min': 0, 'max': 3, 'step': 0.05}, {'key': 'show', 'label': 'Show mask (white = changed, black = untouched)', 'type': 'bool', 'default': False}], 'code': '_cg_f = clip.format\n_cg_ok = _cg_f.color_family in (vs.RGB, vs.YUV) and _cg_f.num_planes == 3\nif _cg_ok:\n    _cg_rgb = _cg_f.color_family == vs.RGB\n    if _cg_rgb:\n        _cg_c = core.resize.Spline36(clip, format=vs.YUV444PS, matrix_s=_MX)\n    else:\n        _cg_c = core.resize.Spline36(clip, format=vs.YUV444PS, matrix_s=_MX, matrix_in_s=_MX)\n    _cg_p = [core.std.ShufflePlanes(_cg_c, i, vs.GRAY) for i in range(3)]\n    import math as _m, colorsys as _cs\n    _kr, _kb = {"709": (0.2126, 0.0722), "2020ncl": (0.2627, 0.0593)}.get(_MX, (0.299, 0.114))\n    def _uv(_h):\n        _r, _g, _b = _cs.hsv_to_rgb((_h % 360.0) / 360.0, 1.0, 1.0)\n        _y = _kr * _r + (1 - _kr - _kb) * _g + _kb * _b\n        return (_b - _y) / (2 * (1 - _kb)), (_r - _y) / (2 * (1 - _kr))\n    _hues = {"Red": 0, "Orange": 30, "Skin tones": 22, "Yellow": 60, "Green": 120, "Cyan": 180, "Blue": 225, "Purple": 275, "Magenta": 320}\n    _h0 = _hues.get($target, $hue_c)\n    _tu, _tv = _uv(_h0)\n    _cmax = _m.hypot(_tu, _tv)\n    _tu, _tv = _tu / _cmax, _tv / _cmax\n    _a0 = _m.atan2(_tv, _tu)\n    def _cosd(_d):                       # cosine of the colour-plane angle between the target and the hue _d degrees away\n        _s = 0.0\n        for _e in (_h0 - _d, _h0 + _d):\n            _u, _v = _uv(_e)\n            _s += abs((_m.atan2(_v, _u) - _a0 + _m.pi) % (2 * _m.pi) - _m.pi)\n        return _m.cos(min(_s / 2, _m.pi))\n    _c_in, _c_out = _cosd($width), _cosd(min($width + $hsoft, 180.0))\n    def _sm(_e):                         # smoothstep of an expression already scaled to 0..1\n        return "%s 0 max 1 min dup dup * swap -2 * 3 + *" % _e\n    def _band(_e, _lo, _hi, _s):\n        _lo, _hi, _s = _lo / 100.0, _hi / 100.0, max(_s / 100.0, 0.001)\n        _o = []\n        if _lo > 0:\n            _o.append(_sm("%s %r - %r /" % (_e, _lo - _s, _s)))\n        if _hi < 1:\n            _o.append(_sm("%r %s - %r /" % (_hi + _s, _e, _s)))\n        return _o\n    _mag = "y dup * z dup * + sqrt"\n    _cosx = "y %r * z %r * + %s 0.000001 + /" % (_tu, _tv, _mag)\n    _parts = [_sm("%s %r - %r /" % (_cosx, _c_out, max(_c_in - _c_out, 0.000001)))]\n    _parts += _band("%s %r /" % (_mag, _cmax), $sat_lo, $sat_hi, $soft)\n    _parts += _band("x", $luma_lo, $luma_hi, $soft)\n    _mexpr = " ".join(_parts[:1] + [q + " *" for q in _parts[1:]])\n    _cg_m = core.std.Expr(_cg_p, _mexpr)\n    if $feather > 0:\n        _cg_m = core.std.BoxBlur(_cg_m, hradius=$feather, vradius=$feather, hpasses=2, vpasses=2)\n    _ra = _m.radians($hue_shift)\n    _co, _si, _sg = _m.cos(_ra), _m.sin(_ra), $sat_gain - 1.0\n    _ins = _cg_p + [_cg_m]      # x, y, z = Y, U, V; a = the mask\n    if $show:\n        _cg_o = [core.std.Expr(_ins, "a"), core.std.BlankClip(_cg_p[1], color=[0.0]), core.std.BlankClip(_cg_p[2], color=[0.0])]\n    else:\n        _cg_o = [core.std.Expr(_ins, "x a %r * + 1 a %r * + * 0 max 1 min" % ($bright / 100.0, $gain - 1.0)),\n                 core.std.Expr(_ins, "y %r * z %r * - y - a * y + 1 a %r * + *" % (_co, _si, _sg)),\n                 core.std.Expr(_ins, "y %r * z %r * + z - a * z + 1 a %r * + *" % (_si, _co, _sg))]\n    _cg_o = core.std.CopyFrameProps(core.std.ShufflePlanes(_cg_o, [0, 0, 0], vs.YUV), _cg_c)\n    if _cg_rgb:\n        clip = core.resize.Spline36(_cg_o, format=_cg_f.id, matrix_in_s=_MX, dither_type=\'error_diffusion\')\n    else:\n        clip = core.resize.Spline36(_cg_o, format=_cg_f.id, matrix_s=_MX, matrix_in_s=_MX, dither_type=\'error_diffusion\')\n'}

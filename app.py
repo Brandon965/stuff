@@ -29,6 +29,7 @@ import estimate
 import installer
 import pkgsearch
 import qutil
+import sysmon
 import vindex
 
 import vsgen
@@ -1102,6 +1103,14 @@ def api_settings():
     WARM.reset("settings changed")
     env = probe_env()
     return jsonify({"settings": s, "env": env, "models": scan_models()})
+
+
+@app.get("/api/meter")
+@app.get("/api/sys")
+def api_meter():
+    """Live CPU / GPU / VRAM use for the toolbar meters. A background sampler keeps the numbers fresh; values the OS
+    or driver cannot report come back as null so the UI can leave them out."""
+    return jsonify(sysmon.METERS.snapshot())
 
 
 # --------------------------------------------------------------------------------------

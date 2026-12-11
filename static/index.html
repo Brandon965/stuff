@@ -20,6 +20,11 @@
     </div>
   </div>
   <span class="grow" id="chips" style="flex:1"></span>
+  <div id="meters" class="meters" title="Live CPU, GPU and VRAM use on this machine">
+    <div class="meter" id="mCpu" data-k="cpu"><span class="mk">CPU</span><span class="mv">–</span><span class="mbar"><i></i></span></div>
+    <div class="meter" id="mGpu" data-k="gpu"><span class="mk">GPU</span><span class="mv">–</span><span class="mbar"><i></i></span></div>
+    <div class="meter" id="mVram" data-k="vram"><span class="mk">VRAM</span><span class="mv">–</span><span class="mbar"><i></i></span></div>
+  </div>
   <button class="primary" id="btnStart" title="Adds the input file with the current filters, model and output settings to the queue">Add to queue</button>
   <button id="btnLib" title="Model library: tags, notes, favourites, last used">Models</button>
   <button id="btnConsole" title="Console: converter, upscaling and install/plugin logs">Console <span id="conDot" class="dim small"></span></button>
@@ -376,5 +381,6 @@
 <script src="/static/js/190-timeline.js?v=__V__"></script>
 <script src="/static/js/195-live.js?v=__V__"></script>
 <script src="/static/js/195-vindex.js?v=__V__"></script>
+<script src="/static/js/196-meters.js?v=__V__"></script>
 </body>
 </html>

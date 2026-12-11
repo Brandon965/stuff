@@ -42,7 +42,7 @@ const FILTER_GROUPS = [
   [/^(selur_(despot|removespots|descratch|destripe|deflicker|removedirt|removedirtmc|dustdenoise|hqdering|mdering|finedehalo|dehaloalpha))$/, "Dirt / artifacts"],
   [/^(selur_(derainbow|chubbyrain|lutdecrawl|rainbowsmooth|fixchromableeding|autochromafix|chromashift)|fixchromableeding|chromashift|chromasnap|bifrost)$/, "Chroma"],
   [/^(selur_(smoothlevels|autowhite|autogain|rgbadjust|tweak|limitfilter)|colorgrade|colorselect|dotkill)$/, "Colour"],
-  [/^selur_grainfactory$/, "Grain"],
+  [/^(selur_grainfactory|cinegrain|grainsynth)$/, "Grain"],
   [/^(texture_transfer|detailblend|custom)$/, "Combine"],
   [/^selur_/, "Other (Selur)"],
 ];

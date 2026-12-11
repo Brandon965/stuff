@@ -312,3 +312,22 @@ While a frame-range preview or an export runs, the newest frames appear in the p
 (a small JPEG that ffmpeg refreshes every other frame for exports, every frame for range previews). It shows by itself;
 **Hide** (or the **Live** button on the job card) turns it off for that job, and *Settings -> Live preview while rendering*
 stops ffmpeg from writing the JPEG at all.
+
+## Colour restore from a reference
+
+*Colour restore from a reference (old source)* uses an older copy of the same video to bring the colours back. The reference is
+opened separately, cropped (optional), scaled to the current size, converted to the clip's colour matrix and lined up frame by
+frame (by time if the frame rates differ; *Frame offset* shifts it). **Chroma from reference** replaces the colour planes and keeps
+your own picture (damaged / bleeding / washed-out colour; *Soften* hides misalignment). **Match colours to reference** moves the mean
+and spread of each frame's colour (optionally brightness) towards the reference (colour casts, fades). A single image also works
+as a reference. Use it as a PRE filter. Built-in VapourSynth functions only.
+
+## Film grain (Grain Synth)
+"Film grain (Grain Synth, fitted models)" is the VapourKit Grain Synth filter rewritten in numpy (`vsfuncs/vsgrainsynth.py`): no torch, no CUDA, nothing to install. A model is about 500 numbers (a brightness-to-amplitude curve per channel, shaping kernels for grain size, a clumping pyramid), shipped as `models/grain/mega_v1.npz` (stronger, harsher) and `real_v5.npz` (softer).
+- Use it as a **post** filter (after the upscale); the models were fitted at 1440x1080 and the grain size is in pixels. Keep the output at 4:4:4 (default YUV444P16) to keep the colour grain.
+- Grain is seeded by seed + frame number, so previews, seeking and re-renders give identical grain. The random numbers are not torch's, so the exact pattern differs from VapourKit's, the look does not.
+- Cost: roughly 0.5 s per 1080p frame per thread (CPU only).
+- Own models: drop a `.npz` or a Grain Synth `.pth` into `models/grain/` (a `.pth` is read without torch), or pick the file in the filter.
+
+## Film grain (cinegrain2: 35mm / 16mm)
+"Film grain (cinegrain2: 35mm / 16mm)" is a numpy port (`vsfuncs/vscinegrain.py`) of the mpv shader cinegrain2 by mr-berndt, same model and order: white noise, Gaussian blur for the grain size (scaled by picture height, calibrated for 2160p; red 1.2x, blue 0.8x), independent R/G/B grain, a colour-grain mix, then `rgb *= exp(level * weight(luma) * grain * amp)` with the five-zone equalizer (Black 0, Shadow .13, Mid .30, High .60, White 1, smoothstep between them). Presets 35mm / 35mm heavy / 16mm / 16mm heavy / 8mm (amplitude 1.0, grain size 0.37 / 0.72 / 1.16 / 1.68 / 2.66, equalizer 0 / +0.65 / 0 / -0.65 / -2) plus "35mm high" and "16mm low" carry the official numbers; "Custom" shows all sliders. Use it as a **post** filter. Seeded by frame number, about 0.2 s per 1080p frame, nothing to install. The shader's "soften grain" ring sampling is approximated by a Gaussian.

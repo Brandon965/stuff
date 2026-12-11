@@ -435,6 +435,17 @@ label.check{display:flex;gap:6px;align-items:center;font-size:12px;color:var(--t
 #libModal .convbox .field{width:auto;margin:0}
 #libModal .convbox .field input{width:90px}
 
+/* ================= live CPU / GPU / VRAM meters (toolbar, left of Add to queue) ================= */
+.meters{display:flex;gap:6px;align-items:center;flex:none}
+.meter{display:flex;flex-direction:column;gap:2px;min-width:52px;padding:2px 7px 4px;border:1px solid var(--line);background:#2b2b2b;line-height:1.15}
+.meter .mk{font-size:9px;text-transform:uppercase;letter-spacing:.9px;color:var(--dim);white-space:nowrap}
+.meter .mv{font-size:12px;font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
+.meter .mbar{display:block;height:3px;background:#1a1a1a;overflow:hidden}
+.meter .mbar>i{display:block;height:100%;width:0;background:var(--accent);transition:width .4s,background .3s}
+.meter.warm .mbar>i{background:var(--warn)}.meter.hot .mbar>i{background:var(--bad)}
+.meter.off{opacity:.45}
+@media(max-width:900px){.meter{min-width:0}.meter .mbar{display:none}}
+
 /* ================= live preview ================= */
 .liveview{position:absolute;z-index:6;background:#000;display:flex;align-items:center;justify-content:center;border:1px solid var(--line)}
 .liveview img{max-width:100%;max-height:100%;object-fit:contain;display:block}
