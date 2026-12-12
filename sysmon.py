@@ -188,6 +188,93 @@ def win_gpu_totals() -> tuple[dict, float | None]:
     return out, _num(mem.get("u"))
 
 
+# --------------------------------------------------------------------------------------
+# PDH: the same GPU counters straight from Windows' Performance Data Helper, in-process (no PowerShell process per
+# sample). Used when the vendor's tool is missing; falls back to the Get-Counter one when PDH cannot translate the names.
+# --------------------------------------------------------------------------------------
+class PdhGpu:
+    PATH_ENGINE = r"\GPU Engine(*engtype_3D)\Utilization Percentage"
+    PATH_MEM = r"\GPU Adapter Memory(*)\Dedicated Usage"
+
+    def __init__(self):
+        self.ok = False
+        if not IS_WIN:
+            return
+        self.pdh = ctypes.WinDLL("pdh.dll")
+        self.q = ctypes.c_void_p()
+        self.counters: list[tuple] = []
+        try:
+            if self.pdh.PdhOpenQueryW(None, 0, ctypes.byref(self.q)) != 0:
+                return
+            self.e, self.m = self._add(self.PATH_ENGINE), self._add(self.PATH_MEM)
+            if not self.e:
+                self.close()
+                return
+            self.pdh.PdhCollectQueryData(self.q)        # first sample: the rate counters need one before they read
+            time.sleep(0.25)
+            self.ok = True
+        except Exception:                   # noqa: BLE001
+            self.close()
+
+    def _add(self, path: str):
+        h = ctypes.c_void_p()
+        if self.pdh.PdhAddEnglishCounterW(self.q, ctypes.c_wchar_p(path), 0, ctypes.byref(h)) != 0:
+            return None
+        self.counters.append((path, h))
+        return h
+
+    def close(self) -> None:
+        try:
+            if self.q:
+                self.pdh.PdhCloseQuery(self.q)
+        except Exception:                   # noqa: BLE001
+            pass
+        self.q = None
+        self.ok = False
+
+    def read(self) -> tuple[dict, float | None] | None:
+        """({engine: % busy}, most-used adapter's bytes) or None when the counters could not be read."""
+        if not self.ok:
+            return None
+        if self.pdh.PdhCollectQueryData(self.q) != 0:
+            self.close()
+            return None
+        engines = self._items(self.e)
+        mem = self._items(self.m)
+        best = None
+        for val, _ in mem.values():
+            if val is not None and (best is None or val > best):
+                best = val
+        return ({k: v for k, (v, u) in engines.items() if u is not None}, best)
+
+    def _items(self, h) -> dict:
+        """PDH_FMT_COUNTERVALUE_ITEM_W list for one counter -> {instance name: (number or None, raw)}.
+        struct PDH_FMT_COUNTERVALUE_ITEM_W { LPWSTR szName; PDH_FMT_COUNTERVALUE FmtValue; } is 24 bytes on 64-bit:
+        name at 0, CStatus at 8, the value union (double) at 16. The strings live in the same buffer after the array."""
+        size, n = wintypes.DWORD(0), wintypes.DWORD(0)
+        r = self.pdh.PdhGetFormattedCounterArrayW(h, ctypes.c_ulong(0x00000200), ctypes.byref(size), ctypes.byref(n), None)
+        if (r & 0xFFFFFFFF) != 0x800007D2 or not size.value:      # PDH_MORE_DATA is what a sizing call returns
+            return {}
+        buf = ctypes.create_string_buffer(size.value)
+        r = self.pdh.PdhGetFormattedCounterArrayW(h, ctypes.c_ulong(0x00000200), ctypes.byref(size), ctypes.byref(n), buf)
+        if (r & 0xFFFFFFFF) != 0:
+            return {}
+        item_t = 8 + 16                                       # LPWSTR + PDH_FMT_COUNTERVALUE (DWORD + padded union)
+        addr = ctypes.addressof(buf)
+        out = {}
+        for i in range(n.value):
+            base = addr + i * item_t
+            name_ptr = ctypes.c_void_p.from_address(base).value
+            kind = ctypes.c_ulong.from_address(base + 8).value      # CStatus: 0 = valid
+            raw = ctypes.c_double.from_address(base + 16).value
+            name = ctypes.wstring_at(name_ptr) if name_ptr else ""
+            if not name:
+                continue
+            val = raw if kind == 0 else None
+            out[name] = (val, raw)
+        return out
+
+
 def win_vram_total() -> float | None:
     """Installed VRAM in MB from the display driver's registry entry (Win32_VideoController's AdapterRAM is 32-bit and
     caps at 4 GB, so it cannot be used)."""
@@ -224,10 +311,15 @@ class Meter:
                            "vram_used_mb": None, "vram_total_mb": None, "cores": os.cpu_count()}
         self.vram_total: float | None = None
         self.vram_total_at = 0.0
+        self.pdh = PdhGpu() if IS_WIN else None      # in-process GPU counters; PowerShell is only the last resort
         threading.Thread(target=self._loop, daemon=True).start()
 
     def _win_gpu(self) -> dict | None:
-        engines, used = win_gpu_totals()
+        readings = self.pdh.read() if self.pdh and self.pdh.ok else None
+        if readings is not None:
+            engines, used = readings
+        else:
+            engines, used = win_gpu_totals()          # PDH unavailable: one PowerShell call, as before
         if not engines:
             return None
         # Several processes report the same engine. Group by adapter + engine type, take the busiest reading of each,

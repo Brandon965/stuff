@@ -25,7 +25,6 @@ import hashlib
 from flask import Flask, Response, abort, jsonify, request, send_from_directory
 
 import consolelog
-import estimate
 import installer
 import pkgsearch
 import qutil
@@ -41,7 +40,6 @@ JOBS_DIR = DATA / "jobs"
 SETTINGS_FILE = DATA / "settings.json"
 PRESETS_FILE = DATA / "presets.json"
 MODEL_META_FILE = DATA / "model_meta.json"     # tags / notes / favourite / last used per model file
-SPEED = estimate.SpeedStore(DATA / "speed.json")
 for d in (DATA, JOBS_DIR, BASE / "models", DATA / "index"):
     d.mkdir(parents=True, exist_ok=True)
 
@@ -64,7 +62,7 @@ DEFAULT_SETTINGS = {
     "extra_env": "",               # KEY=VALUE per line (e.g. ROCM_PATH=..., HSA_OVERRIDE_GFX_VERSION=...)
     "compare_mode": "slider",      # preview comparison: "slider" (drag a divider) or "click" (click to switch A/B)
     "accent_color": "#0d66d0",     # signature accent colour (#rrggbb) used by the UI theme
-    "warm_minutes": 10,            # keep the source + model loaded this long after a preview (0 = start fresh every time)
+    "warm_minutes": 10,            # keep the source + model loaded this long after a preview (0 = off: every preview starts fresh)
 }
 _lock = threading.RLock()
 
@@ -87,6 +85,11 @@ def get_settings() -> dict:
     s.update(load_json(SETTINGS_FILE, {}))
     if s.get("output_suffix") == " [upscaled]":     # the old default: names are now <name>_<model>
         s["output_suffix"] = ""
+    saved = load_json(SETTINGS_FILE, {})
+    if "warm_minutes" not in saved:
+        s["warm_minutes"] = DEFAULT_SETTINGS["warm_minutes"]    # warm previews are on unless the user turned them off
+    elif not isinstance(s.get("warm_minutes"), (int, float)) or s["warm_minutes"] < 0:
+        s["warm_minutes"] = DEFAULT_SETTINGS["warm_minutes"]
     if not re.fullmatch(r"#[0-9a-fA-F]{6}", str(s.get("accent_color") or "")):
         s["accent_color"] = DEFAULT_SETTINGS["accent_color"]
     return s
@@ -542,9 +545,6 @@ def run_stage_bench(job, spawn_vspipe, wait_for_report, env, ffmpeg, jobdir, sta
     results.append({"id": "encode", "label": "Encode (incl. everything before it)", "fps": job.result.get("fps"), "out": f"{info['width']}x{info['height']}"})
     job.result["stage_now"] = ""
     job.result["fps"] = results[-1]["fps"]
-    # remember the end-to-end speed for the time estimate
-    sw, sh = (int(x) for x in job.result["src_size"].split("x"))
-    SPEED.record(estimate.signature(vsgen._merge_cfg(job.cfg), sw, sh), results[-1]["fps"], "bench")
     job.result["init_seconds"] = round(time.time() - started, 1)
 
 
@@ -717,8 +717,8 @@ def run_job(job: Job) -> None:
     job.progress["total"] = info["frames"]
     live = jobdir / "live.jpg"
     live.unlink(missing_ok=True)
-    fcmd = vsgen.build_ffmpeg(job.cfg, ffmpeg, job.input, str(partial), info["matrix"],
-                              live=str(live) if job.extra.get("live", True) else None)
+    # a render does not write live.jpg: Live frames are for previews (a still or a range), which are quick to look at again
+    fcmd = vsgen.build_ffmpeg(job.cfg, ffmpeg, job.input, str(partial), info["matrix"])
     job.logline("$ " + " ".join(f'"{c}"' if " " in c else c for c in fcmd))
     f = subprocess.Popen(fcmd, stdin=p.stdout, stderr=subprocess.PIPE, env=env, **NOWIN)
     job.procs.append(f)
@@ -742,11 +742,6 @@ def run_job(job: Job) -> None:
         raise RuntimeError(f"encode failed (vspipe exit {p.returncode}, ffmpeg exit {f.returncode}" + (f"; {h}" if h else "") + ") - see log")
     partial.replace(out)
     job.result["seconds"] = round(time.time() - started, 1)
-    try:
-        if job.result.get("fps"):
-            SPEED.record(estimate.signature(vsgen._merge_cfg(job.cfg), info.get("src_width"), info.get("src_height")), job.result["fps"], "encode")
-    except Exception:       # noqa: BLE001  (speed memory is best effort)
-        pass
     job.progress["frame"] = job.progress["total"]
 
 
@@ -1680,6 +1675,59 @@ def api_job_live(jid):
     return Response(data, mimetype="image/jpeg", headers={"Cache-Control": "no-store"})
 
 
+def _jobs_state(sel: str = "", tail: int = 300) -> dict:
+    """Everything the UI used to poll for: job summaries (including the selected job's log) and the queue."""
+    out = {"jobs": [j.summary() for j in sorted(JOBS.values(), key=lambda j: j.created)], "paused": QSTATE["paused"],
+           "order": list(QUEUE)}
+    if sel in JOBS:
+        out["log"] = {"id": sel, "lines": list(JOBS[sel].log)[-max(1, tail):]}
+    return out
+
+
+@app.get("/api/events")
+@app.get("/api/state/jobs")
+def api_events():
+    """Server-Sent Events: the job list + queue pushed whenever something changes (at least once a second while a job
+    runs, and the selected job's log lines). /api/state/jobs returns the same body once, as a plain JSON reply, which
+    the browser uses as its fallback if the stream cannot be opened. ?sel=<job id>&tail=<n>."""
+    if request.path.endswith("/api/state/jobs"):
+        try:
+            tail = int(request.args.get("tail") or 300)
+        except ValueError:
+            tail = 300
+        return jsonify(_jobs_state(request.args.get("sel") or "", tail))
+
+    # read the request here: inside the generator there is no request context any more
+    sel, tail = request.args.get("sel") or "", 300
+    try:
+        tail = max(1, int(request.args.get("tail") or 300))
+    except ValueError:
+        pass
+
+    def fmt(d: dict) -> str:
+        return "event: state\ndata: " + json.dumps(d, default=str) + "\n\n"
+
+    def stream():
+        last, beat = None, 0.0
+        while True:
+            try:
+                cur = _jobs_state(sel, tail)
+                payload = json.dumps(cur, default=str, sort_keys=True)
+                now = time.time()
+                if payload != last or now - beat > 15:
+                    last, beat = payload, now
+                    yield fmt(cur)
+                active = any(j["status"] in ("running", "queued") for j in cur["jobs"])
+                time.sleep(0.4 if active else 1.0)
+            except GeneratorExit:
+                return
+            except Exception:                   # noqa: BLE001  (keep the stream alive; the next tick tries again)
+                time.sleep(1.0)
+
+    return Response(stream(), mimetype="text/event-stream",
+                    headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
 # ---- queue: pause + reorder ---------------------------------------------------------------------------------------
 @app.get("/api/queue")
 def api_queue():
@@ -1714,10 +1762,11 @@ def api_job_pause(jid):
     return jsonify({"paused": j.paused, "ok": ok})
 
 
-# ---- estimate: time + disk space -------------------------------------------------------------------------------
+# ---- estimate: output size + free disk space (run time comes from the Benchmark tab, which measures it) --------
 @app.post("/api/estimate")
 def api_estimate():
-    """Rough run time (from speeds measured earlier on the same pipeline + input size) and output size per input."""
+    """Rough output size per input plus free space on the drive it will be written to."""
+    import estimate
     d = request.get_json(force=True)
     cfg = vsgen._merge_cfg(d.get("config", {}))
     codec = vsgen.CODEC_BY_ID.get(cfg["encode"].get("codec"), vsgen.CODECS[0])
@@ -1726,32 +1775,24 @@ def api_estimate():
     if m:
         out_wh = (int(m[1]), int(m[2]))
     s = get_settings()
-    rows, tot_s, tot_b, known = [], 0.0, 0, True
+    rows, tot_b = [], 0
     for raw in [i.strip().strip('"') for i in d.get("inputs", []) if i and i.strip()]:
         try:
             vi = video_info(raw)
         except VInfoError as e:
             rows.append({"input": raw, "error": str(e)})
             continue
-        sig = estimate.signature(cfg, vi["width"], vi["height"])
-        sp = SPEED.get(sig)
-        secs = vi["frames"] / sp["fps"] if sp else None
         w, h = out_wh or (vi["width"] or 1920, vi["height"] or 1080)
         if out_wh and vi["width"] and vi["height"] and d.get("out_for") and d["out_for"] != f"{vi['width']}x{vi['height']}":
             k = vi["width"] / int(d["out_for"].split("x")[0])         # the preview was of a different-sized input: rescale
             w, h = int(w * k), int(h * k)
         size = estimate.est_bytes(codec, cfg["encode"].get("quality"), cfg["encode"].get("preset"), w, h, vi["fps"], vi["duration"])
-        rows.append({"input": raw, "frames": vi["frames"], "duration": vi["duration"], "seconds": secs, "bytes": size,
-                     "fps": sp["fps"] if sp else None, "speed_source": sp["source"] if sp else None})
+        rows.append({"input": raw, "frames": vi["frames"], "duration": vi["duration"], "bytes": size})
         tot_b += size
-        if secs is None:
-            known = False
-        else:
-            tot_s += secs
     first = next((r["input"] for r in rows if "error" not in r), None)
     folder = Path(s["output_dir"]) if s["output_dir"].strip() else (Path(first).parent if first else BASE)
     free = estimate.free_bytes(folder)
-    return jsonify({"rows": rows, "seconds": tot_s if known and rows else None, "bytes": tot_b, "free": free,
+    return jsonify({"rows": rows, "bytes": tot_b, "free": free,
                     "low_space": bool(free is not None and tot_b > free * 0.95), "folder": str(folder),
                     "out_guess": out_wh is None})
 
@@ -1779,7 +1820,7 @@ def api_model_meta():
 @app.get("/api/export")
 def api_export():
     data = {"format": "vs-upscale-webui/1", "settings": get_settings(), "presets": load_json(PRESETS_FILE, {}),
-            "model_meta": load_json(MODEL_META_FILE, {}), "speed": load_json(DATA / "speed.json", {})}
+            "model_meta": load_json(MODEL_META_FILE, {})}
     return Response(json.dumps(data, indent=1), mimetype="application/json",
                     headers={"Content-Disposition": "attachment; filename=vs-upscale-webui-settings.json"})
 
@@ -1808,10 +1849,6 @@ def api_import():
         mm.update(d["model_meta"])
         save_json(MODEL_META_FILE, mm)
         done.append("model library notes")
-    if isinstance(d.get("speed"), dict):
-        sp = load_json(DATA / "speed.json", {})
-        sp.update(d["speed"])
-        save_json(DATA / "speed.json", sp)
     _env_cache.clear()
     return jsonify({"ok": True, "imported": done})
 

@@ -6,11 +6,53 @@ async function submit(kind, extra = {}, mutate = null) {
   try { return (await api("/api/jobs", { method: "POST", body: { kind, config: c, inputs, live: liveEnabled(), ...extra } })).ids; }
   catch (e) { toast(e.message, "bad"); return null; }
 }
-async function poll() {
-  try { jobs = await api("/api/jobs"); } catch { jobs = []; }
-  try { QS = await api("/api/queue"); } catch {}
+function applyState(d) {
+  jobs = d.jobs || []; QS = { paused: !!d.paused, order: d.order || [] };
   jobEvents(); renderJobs(); renderBench(); checkPreview(); updateStopButtons();
-  if (selJob) { try { const j = await api("/api/jobs/" + selJob + "?tail=400"); const L = $("#log"); const stick = L.scrollTop + L.clientHeight >= L.scrollHeight - 30; L.textContent = j.log.join("\n"); if (stick) L.scrollTop = L.scrollHeight; { const t = "— " + j.name + " (" + j.kind + ")"; $("#logTitle").textContent = t; $("#logTitle").title = t; } } catch {} }
+  if (d.log && selJob && d.log.id === selJob) {
+    const L = $("#log"), stick = L.scrollTop + L.clientHeight >= L.scrollHeight - 30;
+    const text = d.log.lines.join("\n");
+    if (L.textContent !== text) { L.textContent = text; if (stick) L.scrollTop = L.scrollHeight; }
+    const j = jobs.find(x => x.id === selJob);
+    if (j) { const t = "— " + j.name + " (" + j.kind + ")"; $("#logTitle").textContent = t; $("#logTitle").title = t; }
+  }
+}
+// ----- live updates: Server-Sent Events (/api/events), with a polling fallback if the stream cannot be opened -----
+let ES = { src: null, retry: 0, timer: null };
+const logTail = () => ($("#log") && $("#log").textContent.length > 120000 ? 600 : 300);
+function esUrl() {
+  const q = new URLSearchParams();
+  if (selJob) { q.set("sel", selJob); q.set("tail", String(logTail())); }
+  return "/api/events" + (q.toString() ? "?" + q : "");
+}
+const esLive = () => !!(ES.src && ES.src !== false);
+function esStart() {
+  if (typeof EventSource !== "function") { ES.src = false; return; }
+  esClose();
+  const es = new EventSource(esUrl());
+  ES.src = es;
+  es.addEventListener("state", e => {
+    ES.retry = 0;
+    let d; try { d = JSON.parse(e.data); } catch { return; }
+    applyState(d);
+  });
+  es.onopen = () => { ES.retry = 0; };
+  es.onerror = () => {
+    // a stream that keeps failing (a proxy that buffers, an old browser): fall back to polling for a while
+    if (es.readyState === EventSource.CLOSED) {
+      esClose(); ES.src = false;
+      ES.retry++;
+      if (ES.retry > 3) { poll(); return; }
+      ES.timer = setTimeout(() => { ES.src = false; esStart(); }, 1500 * ES.retry);
+    }
+  };
+}
+function esClose() { if (ES.src && ES.src !== false) { ES.src.close(); ES.src = null; } }
+// picking another job for the log view: reconnect so the stream carries its lines (one request, not a poll)
+function esSync() { if (esLive()) esStart(); }
+async function poll() {
+  if (esLive()) return;                           // the stream pushes exactly this
+  try { applyState(await api(esUrl())); } catch {}
   setTimeout(poll, jobs.some(j => j.status === "running" || j.status === "queued") ? 1000 : 2500);
 }
 const fpsHist = new Map(), prevStatus = new Map();
@@ -109,7 +151,8 @@ function renderJobs() {
 }
 
 let pollTimer = null;
-function poll_now() { clearTimeout(pollTimer); Promise.all([api("/api/jobs"), api("/api/queue").catch(() => QS)]).then(([j, q]) => { jobs = j; QS = q; jobEvents(); renderJobs(); renderBench(); checkPreview(); updateStopButtons(); }); }
+function poll_now() { if (esLive()) { esSync(); return; }   // the stream pushes the change itself
+  clearTimeout(pollTimer); Promise.all([api("/api/jobs"), api("/api/queue").catch(() => QS)]).then(([j, q]) => { jobs = j; QS = q; jobEvents(); renderJobs(); renderBench(); checkPreview(); updateStopButtons(); }); }
 const isActive = (j, kind) => (j.status === "running" || j.status === "queued") && (!kind || j.kind === kind);
 function updateStopButtons() {
   $("#btnPvCancel").style.display = jobs.some(j => isActive(j, "preview")) ? "" : "none";

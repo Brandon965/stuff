@@ -67,6 +67,10 @@ async function startPreview(paths) {
   const frame = Number($("#pvFrame").value || 0);
   const count = Math.max(1, Math.min(480, Math.round(Number($("#pvCount").value) || 1)));
   const list = paths && paths.length ? paths : [null];      // null = the pipeline exactly as it is
+  // A new preview of the same pipeline at the same frames replaces one that has not finished yet (double-clicking,
+  // changing the model twice in a row): the old one is cancelled so it does not hold the GPU while the new one waits.
+  const supersede = paths && paths.length ? null : samePreviewKey(frame, count);
+  if (supersede) await cancelSamePreview(supersede);
   for (const p of list) {
     const label = previewLabel(p);
     const ids = await submit("preview", { frame, count }, p == null ? null : c => {
@@ -74,10 +78,28 @@ async function startPreview(paths) {
       if (mn) mn.path = p; else (c.chain ||= []).push({ ...newModelNode(), path: p });
     });
     if (!ids) break;
-    pvPending.set(ids[0], { label, frame, count }); selJob = ids[0];
+    pvPending.set(ids[0], { label, frame, count, key: paths && paths.length ? "model:" + p : "main" });
+    selJob = ids[0];
   }
   updatePvStatus(pvPending.size ? `Rendering ${pvPending.size} preview${pvPending.size > 1 ? "s" : ""}${count > 1 ? " of " + count + " frames" : ""}… (the first run may compile the model)` : "");
   poll_now();
+}
+// a preview always shows "what I want to see now": an unfinished preview of the same frames is obsolete
+function samePreviewKey(frame, count) { return { frame, count }; }
+// cancel queued / running previews of the same frame range; returns how many were stopped
+async function cancelSamePreview(key) {
+  const doomed = [];
+  for (const [id, meta] of pvPending) {
+    if (meta.key !== "main" || meta.frame !== key.frame || meta.count !== key.count) continue;
+    const j = jobs.find(x => x.id === id);
+    if (!j || j.kind !== "preview" || !["queued", "running"].includes(j.status)) continue;
+    doomed.push(id);
+  }
+  for (const id of doomed) {
+    pvPending.delete(id);
+    try { await api("/api/jobs/" + id + "/cancel", { method: "POST" }); } catch {}
+  }
+  return doomed.length;
 }
 function checkPreview() {
   if (!pvPending.size) return;

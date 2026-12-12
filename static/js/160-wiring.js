@@ -64,7 +64,7 @@ async function init() {
   if (!saved) { const first = S.backends.find(b => backendAvail(b)); if (first) cfg.model.backend = first.id; }
   ensureChain();
   setupAdders(); bindAll(); renderChips(); renderPresets(); loadConfigIntoUI();
-  refreshScript(); poll(); tlLoad();
+  refreshScript(); esStart(); poll(); tlLoad();   // esStart streams job updates; poll() only runs if the stream is unavailable
   if (typeof vixInit === "function") vixInit();      // index the input once (a file already indexed comes back done)
 }
 // Start once every module has loaded (the later files define things init() uses).

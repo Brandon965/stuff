@@ -264,19 +264,19 @@ Filter parameters can be conditional: a param with a `"show"` rule in `vsgen.py`
 ## Queue, estimates and library
 
 - **Pause and reorder**: the queue has a global *Pause queue* button (the running encode keeps going; nothing new starts until you resume, previews still run). A running job can be paused/resumed (the vspipe/ffmpeg processes are suspended, not killed). Waiting jobs have ⤒ ↑ ↓ ⤓ buttons.
-- **Speed check** (Benchmark tab): times each stage separately (decode, every model, filters, encode) on a few frames and shows where the time goes. Results are stored in `data\speed.json` per pipeline signature; real encodes override benchmark numbers.
-- **Estimate** under the Start button: time (from stored speeds) and output size (codec/quality/resolution table) plus free space on the output drive; a toast warns before starting if the disk looks too small.
+- **Speed check** (Benchmark tab): times each stage separately (decode, every model, filters, encode) on a few frames and shows where the time goes. This is the only speed measure: nothing is remembered between runs, so a changed pipeline or model cannot show yesterday's numbers.
+- **Estimate** under the pipeline: output size (codec/quality/resolution table) and free space on the output drive; a toast warns before starting if the disk looks too small. Run time comes from the speed check, not from history.
 - **Model library** (Models button): search, tags, favourites (shown first in the picker), notes, last-used. Stored in `data\model_meta.json`.
 - **Metrics**: the compare view shows PSNR / SSIM / mean difference between the two frames, and a *Diff* mode with a heatmap.
 - **Dock**: drag the top edge of the bottom dock to resize it (remembered).
 
 ## Settings backup and diagnostics
 
-Settings → *Export* writes settings, presets, model library and speed data to one JSON file; *Import* restores it (foreign files are rejected). *Diagnostics* downloads a zip with versions, plugin/backends status, the console log and recent job logs for bug reports.
+Settings → *Export* writes settings, presets and the model library to one JSON file; *Import* restores it (foreign files are rejected). *Diagnostics* downloads a zip with versions, plugin/backends status, the console log and recent job logs for bug reports.
 
 ## Project layout
 
-- `app.py` Flask server and job worker; `vsgen.py` script generator; `qutil.py` queue ordering; `estimate.py` size/time estimates; `consolelog.py` unified log.
+- `app.py` Flask server and job worker; `vsgen.py` script generator; `qutil.py` queue ordering; `estimate.py` size estimate; `sysmon.py` the CPU / GPU / VRAM meters; `consolelog.py` unified log.
 - `static/index.html` markup only, `static/css/app.css`, `static/js/NNN-*.js` classic scripts loaded in numeric order (they share one global scope).
 - `tests/` run `python -m unittest discover -s tests` (no VapourSynth, ffmpeg or GPU needed).
 
@@ -286,11 +286,13 @@ Settings → *Export* writes settings, presets, model library and speed data to 
 
 ## Live preview
 
-While a preview range or a render is running, the newest frames can be watched as they come out of the pipeline. ffmpeg writes a small JPEG (640 px wide) as a second output: every frame for previews, every other frame for renders. A running preview shows itself over the compare box (with *Hide* to dismiss it); for a render press **Live** on its queue card. Switch it off in *Settings > Output > Live preview while rendering* if you want ffmpeg to do nothing extra. It never changes the real output file, and the JPEG is deleted when the job ends.
+While a preview range is running, its newest frames can be watched as they come out of the pipeline. ffmpeg writes a small JPEG (640 px wide) as a second output, and the preview shows itself over the compare box (with *Hide* to dismiss it). Switch it off in *Settings > Output > Live frames while a preview renders* if you want ffmpeg to do nothing extra. It never changes the real output file, and the JPEG is deleted when the job ends. A full render does not write frames: the result is shown as soon as it finishes.
+
+A render or preview started while another preview of the same frames is still queued or running cancels the old one first: the preview always shows what you asked for last, and the GPU is not shared between two runs of the same thing.
 
 ## Warm previews and the index cache
 
-**Model stays loaded.** The first preview starts a background worker (a vspipe running `warmd.py`). It builds the part of the
+**Model stays loaded.** It is on by default (10 minutes). The first preview starts a background worker (a vspipe running `warmd.py`). It builds the part of the
 script that does not depend on the frame number (source, filters, model, convert) once and keeps it, so the next preview of
 the same pipeline only picks the new frame(s): no re-opening of the source, no model load. Change a filter or the model and
 that pipeline is built again; the last few pipelines are kept (source side + a few result sides). The worker leaves by
@@ -306,12 +308,12 @@ tried again until you press *Unload now* or save the settings.
 never indexed twice, previews and renders share the same index, and an edited file is indexed again. Existing indexes in the
 old places are not reused (one more indexing pass per file).
 
-## Live frames while rendering
+## Live frames while a preview renders
 
-While a frame-range preview or an export runs, the newest frames appear in the preview box as they come out of the pipeline
-(a small JPEG that ffmpeg refreshes every other frame for exports, every frame for range previews). It shows by itself;
-**Hide** (or the **Live** button on the job card) turns it off for that job, and *Settings -> Live preview while rendering*
-stops ffmpeg from writing the JPEG at all.
+A frame-range preview shows its newest frames in the preview box as they come out of the pipeline (a small JPEG that
+ffmpeg refreshes every frame). It shows by itself and **Hide** turns it off for that preview; *Settings -> Live frames
+while a preview renders* stops ffmpeg from writing the JPEG at all. Renders do not write it: there is nothing to watch
+that the finished file and the queue card's progress do not already say.
 
 ## Colour restore from a reference
 

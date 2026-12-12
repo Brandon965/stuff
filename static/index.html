@@ -166,7 +166,7 @@
       <button class="danger" id="btnBnCancel" style="margin-top:16px;display:none">Cancel</button>
     </div>
     <div id="bnTable" style="margin-top:10px"></div>
-    <p class="note">With <b>Break down by stage</b> the benchmark runs the pipeline in pieces (decode, pre filters, each model, convert + post filters, then the real encoder) and shows which one limits your speed. The measured speed also feeds the time estimate above the pipeline. "Init" is script start-up, which includes any one-off model compile or engine build. Run a model twice to see the cached start-up time.</p>
+    <p class="note">With <b>Break down by stage</b> the benchmark runs the pipeline in pieces (decode, pre filters, each model, convert + post filters, then the real encoder) and shows which one limits your speed. This is how the run time is measured: nothing is remembered between runs. "Init" is script start-up, which includes any one-off model compile or engine build. Run a model twice to see the cached start-up time.</p>
 
       </div>
       <div class="dpane" data-d="script" style="display:none"><div class="row" style="margin-bottom:6px"><span class="dim small grow">Read-only. This exact script is what vspipe runs.</span><button class="small" id="btnCopy">Copy</button></div><pre id="script"></pre></div>
@@ -321,7 +321,7 @@
       <section class="scard">
         <h3>Output</h3>
         <div class="field"><label>Name suffix <span class="dim small" title="Files are named &lt;name&gt;_&lt;model name&gt;. Text here goes before the model name; put {model} in it to place the name yourself.">?</span></label><input type="text" id="sSuffix" spellcheck="false"></div>
-        <div class="field"><label class="chk" title="While a preview range or a render runs, show its newest frames as they come out. Costs a little CPU: ffmpeg also writes a small JPEG of every other frame."><input type="checkbox" id="sLive"> Live preview while rendering</label></div>
+        <div class="field"><label class="chk" title="A frame-range preview shows its newest frames as they come out. This only affects previews: a render writes the file only."><input type="checkbox" id="sLive"> Live frames while a preview renders</label></div>
         <div class="field"><label>Default preview comparison</label>
           <select id="sCompare"><option value="slider">Slider</option><option value="click">A/B click</option><option value="side">Side by side</option><option value="zoom">Zoom sync</option></select></div>
         <div class="field"><label>Model folders <span class="dim small">(one per line, scanned for .onnx)</span></label><textarea id="sModels" rows="3" spellcheck="false"></textarea></div>
@@ -339,7 +339,7 @@
       </section>
       <section class="scard">
         <h3>Backup &amp; support</h3>
-        <div class="row" style="gap:6px;flex-wrap:wrap"><button class="small" id="sExport" title="Settings, presets, model notes and measured speeds as one file">Export settings</button>
+        <div class="row" style="gap:6px;flex-wrap:wrap"><button class="small" id="sExport" title="Settings, presets and model notes as one file">Export settings</button>
           <button class="small" id="sImport">Import settings</button><input type="file" id="sImportFile" accept=".json,application/json" style="display:none">
           <button class="small" id="sDiag" title="Zip with versions, GPU info, settings, console and the latest job logs and scripts. It contains file paths from your settings and logs; check it before posting it publicly.">Diagnostics zip</button></div>
         <details class="sadv"><summary>Advanced (PATH &amp; environment)</summary>
